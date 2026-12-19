@@ -1,0 +1,38 @@
+[package]
+name = "slatelink-host"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-low-latency Hyprland screen mirror and S-Pen uinput daemon for CachyOS"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+ashpd = { version = "0.14", features = ["screencast", "input_capture"] }
+reis = { version = "0.7", features = ["tokio"] }
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+spake2 = "0.4"
+sha2 = "0.11"
+hmac = "0.13"
+rand = "0.9"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+bytes = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+evdev = { version = "0.12", features = ["tokio"] }
+futures-util = "0.3"
+zbus = { version = "6", default-features = false, features = ["tokio"] }
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1.40", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

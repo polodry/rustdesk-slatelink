@@ -61,3 +61,6 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+
+/flutter/android/build/
+/slatelink/slatelink-host/target/

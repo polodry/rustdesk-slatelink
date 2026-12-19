@@ -1,3 +1,31 @@
+# RustDesk SlateLink
+
+[Install from GitHub Releases](https://github.com/polodry/rustdesk-slatelink/releases/latest) · [Checks](https://github.com/polodry/rustdesk-slatelink/actions/workflows/slatelink.yml)
+
+Independent fork of RustDesk. The first release targets Linux x86-64 hosts and Android 13+ ARM64 tablets. RustDesk handles ordinary remote sessions. SlateLink adds a native Android session for local HEVC streaming, pen, touch, keyboard, mouse, gamepad and audio.
+
+### Linux
+
+Download `rustdesk-slatelink-linux-x86_64.tar.gz`, extract it, and run `./install.sh` as your desktop user. Launch **RustDesk SlateLink**. Open **Settings → SlateLink** for display placement, refresh rate, encoder, pen mapping and input forwarding. Click **Save** before the next session. KVM controls apply immediately. Open the advanced panel for initial PC pairing and drag layout. The devices must run the SlateLink user services.
+
+The installer preserves the system RustDesk service, existing SlateLink tools and configuration. It includes user services and fallback binaries for a prepared Linux desktop. On a new host you still need PipeWire, a screen capture portal, GStreamer with HEVC plugins, uinput access, Python 3, PySide6 for the advanced panel and ADB for USB. Review the bundled services and enable them with `systemctl --user enable --now slatelink-agent slatelink-kvm` when ready. Login-screen availability depends on your system RustDesk service and compositor. This installer does not enable unattended access.
+
+### Android
+
+Install `rustdesk-slatelink-android-arm64.apk` alongside the official app. **Settings → SlateLink** controls transport, screen mode, audio, palm rejection, input, gestures and clipboard. Use the **SlateLink** button on the connection page for a direct session. Pair the new application separately through the PC agent's USB/ADB tunnel first. For Wi-Fi, select the correct PC name. Use trusted local networks only. Keep the SlateLink ports off the internet.
+
+To try switching, set **Connect button** to **Auto** and enter the matching RustDesk ID and SlateLink computer name. The ID is a local routing preference, not authorization. From the ID field, connecting to this PC tries SlateLink first. A reported lock or ten seconds without a video connection returns to RustDesk's normal connection flow, which may ask you to authenticate. Other IDs and the peer list use RustDesk. The dedicated SlateLink button always starts the native engine. There is no shared authentication, automatic return after unlock, or quality-based switching yet.
+
+### Updates and source
+
+Install later releases from the same GitHub page. On Android keep the fork installed to retain its settings. On Linux close the fork, run the new installer and reopen it. The previous installed application is retained under `~/.local/opt/rustdesk-slatelink/previous`. The fork suppresses stock update prompts on the target platforms. A weekly workflow rehearses merging upstream and runs tests. Publishing reviewed builds remains manual.
+
+The first build is based on RustDesk 7e4f03952b6a94a96690de212b2e7c5411bd232f. The native RustDesk libraries and generated bridge come from that commit's upstream CI. For rebuilding, follow the upstream Flutter build workflow with the matching toolchain and Flutter patch. Build the SlateLink host separately with `cargo build --release --locked --manifest-path slatelink/slatelink-host/Cargo.toml`. The Linux packager takes an extracted matching deb root, a Flutter Linux release assembly directory, a host release directory and an output directory. Android uses the fork application ID, local release signing properties and an increasing SLATELINK_VERSION_CODE. Keep the release signing key private and backed up. After verifying both targets use `slatelink/release.sh slatelink-VERSION ASSET_DIRECTORY` on the published slatelink branch. Keep this fork's workflow and release path separate from the upstream nightly jobs.
+
+Upstream documentation follows. The original project's license and notices are retained.
+
+---
+
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
   <a href="#raw-steps-to-build">Build</a> •

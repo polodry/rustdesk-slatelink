@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hbb/slatelink/settings.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -766,6 +767,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ],
           ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
+          if (isAndroid && !isWeb && !disabledSettings)
+            SettingsTile(
+              title: const Text('SlateLink'),
+              leading: const Icon(Icons.tablet),
+              onPressed: (context) => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => Scaffold(
+                  appBar: AppBar(title: const Text('SlateLink')),
+                  body: const SlateSettings(),
+                )),
+              ),
+            ),
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),

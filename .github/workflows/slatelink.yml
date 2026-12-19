@@ -1,0 +1,45 @@
+name: SlateLink checks
+on:
+  push:
+    branches: [slatelink]
+  workflow_dispatch:
+  schedule:
+    - cron: '37 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rehearse the upstream merge without changing the release branch
+        run: |
+          git fetch --no-tags https://github.com/rustdesk/rustdesk.git master
+          echo "Upstream $(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          git merge-tree --write-tree HEAD FETCH_HEAD
+          git log --oneline HEAD..FETCH_HEAD | head -40 >> "$GITHUB_STEP_SUMMARY"
+  engines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s slatelink/slatelink-panel
+      - run: cargo test --locked --manifest-path slatelink/slatelink-host/Cargo.toml
+  settings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.24.5'
+      - working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          dart analyze lib/slatelink test/slatelink_test.dart
+          flutter test --no-pub test/slatelink_test.dart

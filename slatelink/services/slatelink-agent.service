@@ -1,0 +1,21 @@
+[Unit]
+Description=SlateLink tablet agent (start/stop SlateLink from the Galaxy Tab app)
+PartOf=graphical-session.target
+# Never give up restarting (default: dead for good after 5 quick failures).
+StartLimitIntervalSec=0
+After=graphical-session.target pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/slatelink-agent
+Environment=PYTHONUNBUFFERED=1
+# On stop the agent ends the SlateLink session it started (so the virtual monitor is removed).
+KillMode=mixed
+# Stopping may also restore normal Wi-Fi after the tablet's direct link (nmcli down <= 10 s,
+# reconnect <= 25 s) after stopping the session (<= 8 s).
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

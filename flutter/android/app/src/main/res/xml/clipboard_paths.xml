@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Images copied on the PC are shared with other tablet apps from here (latest one only). -->
+<paths>
+    <cache-path name="clipboard" path="clipboard/" />
+</paths>

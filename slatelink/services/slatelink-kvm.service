@@ -1,0 +1,15 @@
+[Unit]
+Description=SlateLink device sharing (use this PC's mouse and keyboard on other SlateLink PCs)
+PartOf=graphical-session.target
+# Never give up restarting (default: dead for good after 5 quick failures).
+StartLimitIntervalSec=0
+After=graphical-session.target xdg-desktop-portal.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/slatelink-kvm
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

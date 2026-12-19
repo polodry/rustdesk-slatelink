@@ -1,0 +1,333 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'store.dart';
+import 'devices.dart';
+
+class SlateSettings extends StatefulWidget {
+  const SlateSettings(
+      {super.key, this.read = SlateStore.read, this.kvm = SlateStore.kvm});
+  final Future<Config> Function() read;
+  final Future<Config> Function(Config) kvm;
+  static bool _running = false;
+  static Future<bool> launch(BuildContext context,
+      {bool fallback = false}) async {
+    if (_running) return true;
+    _running = true;
+    try {
+      final switchBack =
+          await SlateStore.channel.invokeMethod<bool>('start', fallback);
+      return switchBack != true;
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('SlateLink: $e')));
+      }
+      return !fallback;
+    } finally {
+      _running = false;
+    }
+  }
+
+  static Future<bool> tryPerformance(BuildContext context, String id) async {
+    final options = await SlateStore.read();
+    if (!context.mounted || !usePerformance(options, id)) return false;
+    return launch(context, fallback: options['engine'] == 'auto');
+  }
+
+  @override
+  State<SlateSettings> createState() => _SlateSettingsState();
+}
+
+class _SlateSettingsState extends State<SlateSettings> {
+  final form = GlobalKey<FormState>();
+  Config data = {}, changes = {};
+  bool ready = false, saving = false;
+  String message = '';
+  int revision = 0;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final values = await widget.read();
+      if (!mounted) return;
+      setState(() {
+        data = values;
+        changes = {};
+        revision++;
+        ready = true;
+        message = '';
+      });
+    } catch (e) {
+      if (mounted) setState(() => message = 'Could not read settings. $e');
+    }
+  }
+
+  Future<void> save() async {
+    if (!form.currentState!.validate()) return;
+    if (Platform.isAndroid &&
+        data['engine'] != null &&
+        data['engine'] != 'standard' &&
+        !usePerformance(data, data['rustdesk_id'] ?? '')) {
+      setState(() => message =
+          'Enter a RustDesk ID and, for Wi-Fi, the matching PC name.');
+      return;
+    }
+    setState(() => saving = true);
+    try {
+      await SlateStore.save(changes);
+      if (mounted) {
+        setState(() {
+          changes = {};
+          message = Platform.isAndroid
+              ? 'Saved'
+              : 'Saved for the next SlateLink session';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => message = 'Could not save. $e');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  void edit(String key, dynamic value) => setState(() {
+        data[key] = changes[key] = value;
+        message = '';
+      });
+  Widget group(String title, IconData icon, List<Widget> children) => Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+          padding: const EdgeInsets.all(16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Icon(icon, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(title,
+                      style: Theme.of(context).textTheme.titleMedium))
+            ]),
+            const SizedBox(height: 8),
+            ...children
+          ])));
+  Widget toggle(String key, String label, [bool initial = true]) =>
+      SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(label),
+          value: data[key] ?? initial,
+          onChanged: (v) => edit(key, v));
+  Widget choice(String key, String label, Map<dynamic, String> options) {
+    final v = data[key] ?? options.keys.first;
+    return DropdownButtonFormField<dynamic>(
+        isExpanded: true,
+        value: options.containsKey(v) ? v : options.keys.first,
+        decoration: InputDecoration(labelText: label),
+        items: options.entries
+            .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+            .toList(),
+        onChanged: (v) => edit(key, v));
+  }
+
+  Widget field(String key, String label, [String initial = '']) =>
+      TextFormField(
+          key: ValueKey(key),
+          initialValue: data[key] ?? initial,
+          decoration: InputDecoration(labelText: label),
+          onChanged: (v) => edit(key, v.trim()));
+  Widget number(String key, String label, num initial, num min, num max) {
+    num? parse(String s) =>
+        initial is int ? int.tryParse(s) : double.tryParse(s);
+    return TextFormField(
+        key: ValueKey(key),
+        initialValue: (data[key] ?? initial).toString(),
+        keyboardType:
+            TextInputType.numberWithOptions(decimal: initial is double),
+        decoration: InputDecoration(labelText: label),
+        validator: (s) {
+          final v = parse(s ?? '');
+          return v != null && v.isFinite && v >= min && v <= max
+              ? null
+              : 'Enter $min – $max';
+        },
+        onChanged: (s) {
+          final v = parse(s);
+          if (v != null) edit(key, v);
+        });
+  }
+
+  List<Widget> desktop() => [
+        group('Display & placement', Icons.desktop_windows, [
+          choice('mode', 'Display mode', {
+            'mirror_direct': 'Mirror',
+            'extend': 'Extend desktop',
+            'pen_only': 'Input only'
+          }),
+          choice('position', 'Tablet position', {
+            'right': 'Right of main display',
+            'left': 'Left of main display',
+            'above': 'Above',
+            'below': 'Below',
+            'auto': 'Automatic'
+          }),
+          field('source_mon', 'Source monitor • blank for main'),
+          number('scale', 'Virtual display scale', 1.0, 0.5, 3),
+          Row(children: [
+            Expanded(child: number('width', 'Width', 2560, 640, 4096)),
+            const SizedBox(width: 16),
+            Expanded(child: number('height', 'Height', 1600, 480, 2560))
+          ]),
+          choice(
+              'fps', 'Refresh rate', {90: '90 Hz', 60: '60 Hz', 120: '120 Hz'}),
+          toggle('aspect_borders', 'Preserve aspect ratio'),
+        ]),
+        SlateDevices(kvm: widget.kvm),
+        group('Streaming', Icons.speed, [
+          choice('transport', 'Connection', {'usb': 'USB-C', 'wifi': 'Wi-Fi'}),
+          field('tablet_ip', 'Tablet IP address'),
+          choice('encoder', 'HEVC encoder', {
+            'auto': 'Automatic',
+            'vaapi': 'VA-API • Intel / AMD',
+            'nvenc': 'NVIDIA NVENC'
+          }),
+          number('bitrate_mbps', 'Bitrate (Mbps)', 32, 8, 80),
+          toggle('audio', 'Stream computer audio'),
+          toggle('mic', 'Allow tablet microphone'),
+        ]),
+        group('S Pen', Icons.edit_outlined, [
+          field('pen_target', 'Map to monitor • auto, all, or output name',
+              'auto'),
+          choice('pen_mode', 'Pen mode', {
+            'auto': 'Automatic',
+            'tablet': 'Drawing tablet',
+            'mouse': 'Mouse'
+          }),
+          field('tablet_apps', 'Drawing apps'),
+          choice('pressure_preset', 'Pressure curve', {
+            'linear': 'Linear',
+            'soft': 'Soft',
+            'firm': 'Firm',
+            's-curve': 'S-curve',
+            'custom': 'Custom gamma'
+          }),
+          number('gamma', 'Pressure gamma', 1.0, 0.35, 2.5),
+          number('tilt_scale', 'Tilt scale', 1.0, 0.25, 2.5),
+          toggle('invert_tilt_x', 'Invert horizontal tilt', false),
+          toggle('invert_tilt_y', 'Invert vertical tilt', false),
+          choice('pen_button', 'Side button', {
+            'stylus': 'Stylus button',
+            'key': 'Keyboard shortcut',
+            'eraser': 'Eraser',
+            'disabled': 'Disabled'
+          }),
+          choice('pen_button_mode', 'Shortcut action',
+              {'tap': 'Tap', 'hold': 'Hold'}),
+          field('pen_button_key', 'Shortcut on press'),
+          field('pen_button_release_key', 'Shortcut on release'),
+        ]),
+        group('Forward input', Icons.keyboard, [
+          toggle('forward_touch', 'Touch'),
+          toggle('forward_keyboard', 'Keyboard'),
+          toggle('forward_mouse', 'Mouse'),
+          toggle('forward_gamepad', 'Gamepad'),
+        ]),
+      ];
+  List<Widget> android() => [
+        group('Connection', Icons.bolt, [
+          choice('engine', 'Connect button', {
+            'standard': 'RustDesk',
+            'auto': 'Auto • SlateLink with RustDesk fallback',
+            'performance': 'SlateLink'
+          }),
+          field('rustdesk_id', 'Linked RustDesk ID'),
+          field('pc_name', 'SlateLink PC name'),
+          const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                  'Link only the same PC in both fields. Other IDs use RustDesk. SlateLink uses its own pairing on USB or trusted Wi-Fi.')),
+          toggle('use_usb', 'Use USB-C instead of Wi-Fi'),
+          toggle('direct_mode', 'Wi-Fi Direct', false),
+          field('host_ip', 'Fallback PC address', '192.168.1.10'),
+          toggle('pc_auto', 'Start and stop the PC stream'),
+        ]),
+        group('Display & audio', Icons.tablet, [
+          choice('pc_mode', 'Display mode', {
+            'pc': 'Use PC settings',
+            'mirror': 'Mirror',
+            'extend': 'Extend desktop',
+            'pen_only': 'Input only'
+          }),
+          toggle('aspect_fit', 'Fit to screen'),
+          toggle('game_mode', 'Game mode • 1280 × 800', false),
+          toggle('audio_enabled', 'Play computer audio'),
+          toggle('mic_enabled', 'Send microphone', false),
+        ]),
+        group('Input & sharing', Icons.touch_app, [
+          toggle('forward_input', 'Forward input'),
+          toggle('touch_enabled', 'Touch'),
+          toggle('touchpad_mode', 'Touchpad mode'),
+          toggle('palm_rejection', 'Palm rejection'),
+          toggle('gamepad', 'Gamepad'),
+          toggle('clipboard', 'Share clipboard'),
+          toggle('pin_app', 'Pin streaming screen'),
+          toggle('block_gestures', 'Block system gestures while streaming'),
+        ]),
+      ];
+  @override
+  Widget build(BuildContext context) => SafeArea(
+          child: Column(children: [
+        Expanded(
+            child: !ready
+                ? Center(
+                    child: message.isEmpty
+                        ? const CircularProgressIndicator()
+                        : Text(message))
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Center(
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 640),
+                            child: AbsorbPointer(
+                                absorbing: saving,
+                                child: Form(
+                                    key: form,
+                                    child: Column(
+                                        key: ValueKey(revision),
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (!Platform.isAndroid)
+                                            Padding(
+                                                padding: const EdgeInsets.only(
+                                                    bottom: 16),
+                                                child: Text('SlateLink',
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .headlineSmall)),
+                                          ...Platform.isAndroid
+                                              ? android()
+                                              : desktop(),
+                                          TextButton.icon(
+                                              onPressed: () => launchUrl(Uri.parse(
+                                                  'https://github.com/polodry/rustdesk-slatelink/releases')),
+                                              icon: const Icon(Icons.download),
+                                              label: const Text(
+                                                  'Fork releases on GitHub')),
+                                        ]))))))),
+        Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(children: [
+              Expanded(child: Text(ready ? message : '')),
+              TextButton(
+                  onPressed: saving ? null : load, child: const Text('Reload')),
+              const SizedBox(width: 8),
+              FilledButton(
+                  onPressed: saving || changes.isEmpty ? null : save,
+                  child: const Text('Save')),
+            ]))
+      ]));
+}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hbb/slatelink/settings.dart';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
@@ -98,8 +99,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect() {
-    var id = _idController.id;
+  void onConnect() async {
+    final id = _idController.id;
+    if (!isWeb && isAndroid && !bind.isDisableSettings()) {
+      if (await SlateSettings.tryPerformance(context, id)) return;
+      if (!mounted) return;
+    }
     connect(context, id);
   }
 
@@ -352,7 +357,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
       if (isWebDesktop)
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
-      w
+      w,
+      if (!isWeb && isAndroid && !bind.isDisableSettings())
+        TextButton.icon(
+          onPressed: () => SlateSettings.launch(context),
+          icon: const Icon(Icons.bolt),
+          label: const Text('SlateLink'),
+        ),
     ]);
     return Align(
         alignment: Alignment.topCenter,

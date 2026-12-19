@@ -60,7 +60,7 @@ String findRustlsPlatformVerifierMavenDir() {
 
 repositories {
     maven {
-        url = findRustlsPlatformVerifierMavenDir()
+        url = System.getenv("SLATELINK_VERIFIER_MAVEN") ?: findRustlsPlatformVerifierMavenDir()
         metadataSources.artifact()
     }
 }
@@ -99,10 +99,10 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "com.carriez.flutter_hbb"
-        minSdkVersion 22
+        applicationId "dev.slatelink.rustdesk"
+        minSdkVersion 33
         targetSdkVersion 36
-        versionCode flutterVersionCode.toInteger()
+        versionCode = (System.getenv("SLATELINK_VERSION_CODE") ?: flutterVersionCode).toInteger()
         versionName flutterVersionName
     }
 
@@ -134,7 +134,9 @@ dependencies {
     implementation 'com.google.protobuf:protobuf-javalite:3.20.1'
     implementation "androidx.media:media:1.6.0"
     implementation 'com.github.getActivity:XXPermissions:18.5'
-    implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("1.9.10") } }
+    implementation 'androidx.activity:activity-ktx:1.10.1'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core-ktx:1.16.0'
     implementation 'com.caverock:androidsvg-aar:1.4'
     implementation "rustls:rustls-platform-verifier:0.1.1"
 }

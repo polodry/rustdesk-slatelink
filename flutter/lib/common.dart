@@ -4139,6 +4139,8 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
+  // The fork has separate signing and release assets. Never offer a stock binary.
+  if (!isWeb && (isLinux || isAndroid)) return;
   if (!isWeb) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
