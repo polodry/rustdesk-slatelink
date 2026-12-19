@@ -83,6 +83,5 @@ bool usePerformance(Config values, String id) {
   return linked.isNotEmpty &&
       linked == id.replaceAll(' ', '') &&
       ['auto', 'performance'].contains(values['engine']) &&
-      (values['use_usb'] != false ||
-          (values['pc_name'] as String? ?? '').trim().isNotEmpty);
+      (values['pc_name'] as String? ?? '').trim().isNotEmpty;
 }

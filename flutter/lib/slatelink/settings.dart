@@ -29,10 +29,9 @@ class SlateSettings extends StatefulWidget {
     }
   }
 
-  static Future<bool> tryPerformance(BuildContext context, String id) async {
+  static Future<String> linkedId() async {
     final options = await SlateStore.read();
-    if (!context.mounted || !usePerformance(options, id)) return false;
-    return launch(context, fallback: options['engine'] == 'auto');
+    return (options['rustdesk_id'] as String? ?? '').replaceAll(' ', '');
   }
 
   @override
@@ -262,18 +261,18 @@ class _SlateSettingsState extends State<SlateSettings> {
         group('Connection', Icons.bolt, [
           choice('engine', 'Connect button', {
             'standard': 'RustDesk',
-            'auto': 'Auto • SlateLink with RustDesk fallback',
-            'performance': 'SlateLink'
+            'auto': 'Auto • RustDesk login, then SlateLink',
+            'performance': 'SlateLink after login • no retry'
           }),
           field('rustdesk_id', 'Linked RustDesk ID'),
           field('pc_name', 'SlateLink PC name'),
           const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                  'Link only the same PC in both fields. Other IDs use RustDesk. SlateLink uses its own pairing on USB or trusted Wi-Fi.')),
+                  'RustDesk authenticates linked PCs first. Use the same host name and address as the paired SlateLink agent. Leave the ID empty for standalone USB pairing.')),
           toggle('use_usb', 'Use USB-C instead of Wi-Fi'),
           toggle('direct_mode', 'Wi-Fi Direct', false),
-          field('host_ip', 'Fallback PC address', '192.168.1.10'),
+          field('host_ip', 'Paired PC address', '192.168.1.10'),
           toggle('pc_auto', 'Start and stop the PC stream'),
         ]),
         group('Display & audio', Icons.tablet, [

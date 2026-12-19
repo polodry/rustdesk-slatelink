@@ -99,13 +99,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect() async {
-    final id = _idController.id;
-    if (!isWeb && isAndroid && !bind.isDisableSettings()) {
-      if (await SlateSettings.tryPerformance(context, id)) return;
-      if (!mounted) return;
-    }
-    connect(context, id);
+  void onConnect() {
+    connect(context, _idController.id);
   }
 
   void onFocusChanged() {
@@ -360,9 +355,17 @@ class _ConnectionPageState extends State<ConnectionPage> {
       w,
       if (!isWeb && isAndroid && !bind.isDisableSettings())
         TextButton.icon(
-          onPressed: () => SlateSettings.launch(context),
+          onPressed: () async {
+            final id = await SlateSettings.linkedId();
+            if (!mounted) return;
+            if (id.isNotEmpty) {
+              connect(context, id);
+            } else {
+              await SlateSettings.launch(context);
+            }
+          },
           icon: const Icon(Icons.bolt),
-          label: const Text('SlateLink'),
+          label: const Text('SlateLink • linked PC'),
         ),
     ]);
     return Align(

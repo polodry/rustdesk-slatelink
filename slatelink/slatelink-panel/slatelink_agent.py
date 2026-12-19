@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import ipaddress
 import os
@@ -803,6 +804,22 @@ def _desktop_state_loop() -> None:
         time.sleep(1.0)
 
 
+def readiness(token: str, challenge: str, proof: str) -> str:
+    """Read-only probe. No session lease or input rights are granted."""
+    def sign(value):
+        return hmac.digest(token.encode(), value.encode(), "sha256").hex()
+    if not re.fullmatch("[0-9a-f]{32}", challenge) or not proof.isascii() or not secrets.compare_digest(
+            sign("probe:" + challenge), proof):
+        return "ERR unauthorized"
+    sid = _loginctl("show-user", os.environ.get("USER", ""), "-p", "Display", "--value")
+    ready = (sid and _loginctl("show-session", sid, "-p", "Active", "--value") == "yes"
+             and _loginctl("show-session", sid, "-p", "LockedHint", "--value") == "no"
+             and not pc_locked())
+    state = "ready" if ready else "locked"
+    name = socket.gethostname()
+    return f"{state} {name} " + sign(f"{state}:{challenge}:{name}")
+
+
 def desktop_state() -> tuple[bool, str]:
     """Cached (locked, session_note) for PING: instant, refreshed in the background."""
     with _desktop_state_lock:
@@ -1351,6 +1368,9 @@ class Handler(socketserver.StreamRequestHandler):
                 verb, *rest = line.split()
                 opts = dict(p.split("=", 1) for p in rest if "=" in p)
                 verb = verb.upper()
+                if verb == "HELLO" and "probe" in opts:
+                    self.reply(readiness(AGENT.token, opts["probe"], opts.get("proof", "")))
+                    return
                 if verb == "HELLO":
                     if not authed and (local or secrets.compare_digest(opts.get("token", ""), AGENT.token)):
                         authed = True

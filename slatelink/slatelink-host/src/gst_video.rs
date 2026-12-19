@@ -217,6 +217,7 @@ struct PerfWindow {
     last_q_out_ns: u64,
     last_enc_in_ns: u64,
     src_frames: u64,
+    fresh: u64,
     q_out_frames: u64,
     enc_frames: u64,
     cap_gaps_us: Vec<u32>,
@@ -233,6 +234,7 @@ impl PerfWindow {
             last_q_out_ns: 0,
             last_enc_in_ns: 0,
             src_frames: 0,
+            fresh: 0,
             q_out_frames: 0,
             enc_frames: 0,
             cap_gaps_us: Vec::with_capacity(700),
@@ -290,6 +292,7 @@ unsafe extern "C" fn on_pad_buffer(
                     let mem = unsafe { (api.buffer_peek_memory)(buf, 0) } as usize;
                     if mem != 0 && ctx.tracker.last_mem.swap(mem, Ordering::Relaxed) != mem {
                         ctx.tracker.real_frames.fetch_add(1, Ordering::Relaxed);
+                        w.fresh += 1;
                     }
                 }
                 w.src_frames += 1;
@@ -331,6 +334,7 @@ unsafe extern "C" fn on_pad_buffer(
                     w.forced_snapshot = total_forced;
                     info!(
                         fps = format_args!("{fps:.1}"),
+                        changed_buffer_fps = format_args!("{:.1}", w.fresh as f64 / secs),
                         frames = w.enc_frames,
                         drops,
                         forced_idr = forced_delta,
@@ -339,6 +343,7 @@ unsafe extern "C" fn on_pad_buffer(
                         enc_ms = format_args!("{enc_avg:.2}/{enc_p95:.2}/{enc_max:.2}"),
                         "Video pipeline stage timing (avg/p95/max ms)"
                     );
+                    w.fresh = 0;
                     w.src_frames = 0;
                     w.q_out_frames = 0;
                     w.enc_frames = 0;

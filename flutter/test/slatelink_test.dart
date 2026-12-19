@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'package:flutter_hbb/slatelink/handoff.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/slatelink/devices.dart';
@@ -6,6 +8,42 @@ import 'package:flutter_hbb/slatelink/settings.dart';
 import 'package:flutter_hbb/slatelink/store.dart';
 
 void main() {
+  testWidgets('consent, lock, stable readiness and revocation', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final calls = <String>[];
+    final session = Completer<bool>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'start') return session.future;
+      if (call.method == 'stop') {
+        session.complete(true);
+        return null;
+      }
+      return calls.length == 1 ? 'locked' : 'ready';
+    });
+    addTearDown(
+        () => messenger.setMockMethodCallHandler(SlateStore.channel, null));
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    var allowed = false;
+    final handoff = SlateHandoff(
+        tester.element(find.byType(Scaffold)), '123', 'PC', () => allowed,
+        read: () async =>
+            {'rustdesk_id': '123', 'engine': 'auto', 'pc_name': 'pc'})
+      ..start();
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, isEmpty);
+    allowed = true;
+    for (final seconds in [2, 4, 2]) {
+      await tester.pump(Duration(seconds: seconds));
+    }
+    expect(calls, ['probe', 'probe', 'probe', 'start']);
+    allowed = false;
+    handoff.stop();
+    await tester.pump(const Duration(seconds: 10));
+    expect(calls.last, 'stop');
+    expect(calls.length, 5);
+  });
   test('only explicitly linked IDs and named Wi-Fi PCs use performance', () {
     final cfg = <String, dynamic>{
       'rustdesk_id': '123 456',

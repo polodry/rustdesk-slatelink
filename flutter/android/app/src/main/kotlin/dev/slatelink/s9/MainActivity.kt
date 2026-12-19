@@ -1410,8 +1410,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
     }
 
     private val fallback = Runnable {
-        if (!isFinishing && !isDestroyed && settings.pcMode != "pen_only" &&
-            (lastStatus.pcLocked || !lastStatus.videoConnected)) {
+        if (!isFinishing && !isDestroyed &&
+            (lastStatus.pcLocked || (settings.pcMode != "pen_only" && !lastStatus.videoConnected))) {
             inputForwarder.releaseAll()
             gamepadForwarder.releaseAll()
             sPenBridge.releasePen()
@@ -1425,14 +1425,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
     private fun checkFallback() {
         if (!intent.getBooleanExtra("allowFallback", false)) return
         val unavailable = lastStatus.pcLocked || !lastStatus.videoConnected
-        if (!unavailable || lastStatus.pcLocked) {
+        if (!unavailable) {
             uiHandler.removeCallbacks(fallback)
             waitingForVideo = false
         }
-        if (unavailable && !waitingForVideo && lifecycle.currentState.isAtLeast(
+        if (lastStatus.pcLocked) uiHandler.removeCallbacks(fallback)
+        if (unavailable && (!waitingForVideo || lastStatus.pcLocked) && lifecycle.currentState.isAtLeast(
                 androidx.lifecycle.Lifecycle.State.STARTED)) {
             waitingForVideo = true
-            uiHandler.postDelayed(fallback, if (lastStatus.pcLocked) 300L else 10000L)
+            uiHandler.postDelayed(fallback, if (lastStatus.pcLocked) 0L else 10000L)
         }
     }
 

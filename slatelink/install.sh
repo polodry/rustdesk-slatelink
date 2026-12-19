@@ -26,10 +26,17 @@ Type=Application
 Terminal=false
 Categories=Network;RemoteAccess;
 DESKTOP
-# Reuse existing standalone installations. A fresh install can use the bundled services.
+# Upgrade known SlateLink links together. Leave custom installations alone.
 for name in host kvm agent gui; do
     path="$prefix/bin/slatelink-$name"
-    if [[ ! -e "$path" && ! -L "$path" ]]; then
+    if [[ -L "$path" ]]; then
+        case "$(readlink "$path")" in
+            "$prefix/lib/slatelink/slatelink-host"|\
+            "$HOME/Projects/slatelink/slatelink-panel/slatelink_agent.py"|\
+            "$HOME/Projects/rustdesk-slatelink/slatelink/slatelink-panel/slatelink_agent.py")
+                ln -sfn "$base/current/slatelink-$name" "$path" ;;
+        esac
+    elif [[ ! -e "$path" ]]; then
         ln -s "$base/current/slatelink-$name" "$path"
     fi
 done

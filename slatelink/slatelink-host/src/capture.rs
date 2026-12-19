@@ -1001,7 +1001,15 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
     if let Some(caps) = virtual_caps {
         args.extend(["!".into(), caps]);
     } else if cfg.gpu_zero_copy {
-        args.extend(["!".into(), "video/x-raw(memory:DMABuf)".into()]);
+        // On a physical display Mutter already follows vblank. A second interval
+        // check can skip a refresh on small scheduling jitter. Negotiate variable
+        // timing and leave the upper bound to videorate below.
+        let caps = if cfg.desktop == Desktop::Gnome {
+            "video/x-raw(memory:DMABuf),max-framerate=0/1"
+        } else {
+            "video/x-raw(memory:DMABuf)"
+        };
+        args.extend(["!".into(), caps.into()]);
     }
     // Cap the screencast at `fps` without holding frames back: drop-only mode passes each frame
     // through immediately (measured 0.4 ms) and just discards extras from faster panels (165 Hz).
@@ -1528,7 +1536,7 @@ pub async fn run_video_pipeline_with_control(
         let mut mode_poll = tokio::time::interval(std::time::Duration::from_secs(1));
         mode_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Stall watchdog (in-process pipeline): frames normally arrive at least every keepalive
-        // (<= 25 ms) even on a still screen, so none for 3 s means the capture stream stalled
+        // (<= 50 ms) even on a still screen, so none for 3 s means the capture stream stalled
         // without an error (e.g. GNOME reconfigured its monitors under it): restart it.
         let mut stall_check = tokio::time::interval(std::time::Duration::from_secs(1));
         stall_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

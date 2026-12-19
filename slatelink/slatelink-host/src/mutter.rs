@@ -286,7 +286,8 @@ impl MutterSession {
                 msg.body().deserialize()?;
             let kernel = connected_monitors();
             // The virtual monitor is the one GNOME has that no kernel connector backs.
-            if let Some((spec, modes, _)) = monitors.iter().find(|(spec, _, _)| !kernel.contains(&spec.0)) {
+            if let Some((spec, modes, _)) = monitors.iter().find(|(spec, _, _)| !kernel.contains(&spec.0) && !spec.0.strip_prefix("HDMI-")
+                .is_some_and(|port| kernel.contains(&format!("HDMI-A-{port}")))) {
                 let Some(mode) = modes.iter().find(|m| mode_is_current(m)).or_else(|| modes.first()) else {
                     anyhow::bail!("virtual monitor {} has no mode", spec.0);
                 };
@@ -445,6 +446,19 @@ fn check_mirror_readiness(
     gnome: &GnomeMonitors,
     is_vkms: impl Fn(&str) -> bool,
 ) -> MirrorCheck {
+    // NVIDIA exposes HDMI-N in Mutter and HDMI-A-N in sysfs. Keep the
+    // Mutter spelling for RecordMonitor and only normalize for comparisons.
+    let mut mapped = kernel.to_vec();
+    for name in &mut mapped {
+        if let Some(port) = name.strip_prefix("HDMI-A-") {
+            let alias = format!("HDMI-{port}");
+            if !gnome.known.contains(name) && gnome.known.contains(&alias) {
+                *name = alias;
+            }
+        }
+    }
+    mapped.sort();
+    let kernel = mapped.as_slice();
     if kernel.is_empty() && gnome.active.is_empty() {
         return MirrorCheck::Virtual;
     }
@@ -1464,6 +1478,12 @@ mod tests {
 
     #[test]
     fn mirror_readiness_handles_disabled_connected_monitors() {
+        let hdmi = GnomeMonitors {
+            active: vec!["HDMI-1".into()],
+            known: vec!["HDMI-1".into(), "Virtual-1".into()],
+        };
+        assert_eq!(check_mirror_readiness(&["HDMI-A-1".into(), "Virtual-1".into()],
+            &hdmi, |c| c == "Virtual-1"), MirrorCheck::Ready("HDMI-1".into()));
         let vkms = |c: &str| c == "Virtual-1";
         let empty = GnomeMonitors { active: vec![], known: vec![] };
         assert_eq!(check_mirror_readiness(&[], &empty, vkms), MirrorCheck::Virtual);

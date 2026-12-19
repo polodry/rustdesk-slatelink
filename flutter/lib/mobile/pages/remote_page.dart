@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hbb/slatelink/handoff.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -93,6 +94,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
+  SlateHandoff? _handoff;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
@@ -146,6 +148,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (mounted && !isWeb && isAndroid && !bind.isDisableSettings() &&
+          peerId == widget.id && widget.forceRelay != true) {
+        final model = gFFI.ffiModel;
+        final peer = model.pi;
+        bool authorized() => mounted && identical(peer, model.pi) &&
+            peer.isSet.value && peer.platform == kPeerPlatformLinux &&
+            model.secure == true && model.direct == true && model.keyboard &&
+            model.slateAllowed && inputModel.keyboardInputAllowed;
+        _handoff?.stop();
+        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized)..start();
+        model.stopSlateLink = _handoff!.stop;
+      }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {
@@ -186,6 +200,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _handoff?.stop();
+    gFFI.ffiModel.stopSlateLink = null;
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
