@@ -44,7 +44,7 @@ class _SlateSettingsState extends State<SlateSettings> {
   Config data = {}, changes = {};
   bool ready = false, saving = false;
   String message = '';
-  int revision = 0;
+  int revision = 0, resolutionRevision = 0;
   @override
   void initState() {
     super.initState();
@@ -76,6 +76,10 @@ class _SlateSettingsState extends State<SlateSettings> {
       setState(() => message =
           'Enter a RustDesk ID and, for Wi-Fi, the matching PC name.');
       return;
+    }
+    if (changes.containsKey('width') || changes.containsKey('height')) {
+      changes['aspect_preset'] =
+          8; // Preserve explicit dimensions when the advanced panel opens.
     }
     setState(() => saving = true);
     try {
@@ -176,7 +180,25 @@ class _SlateSettingsState extends State<SlateSettings> {
           }),
           field('source_mon', 'Source monitor • blank for main'),
           number('scale', 'Virtual display scale', 1.0, 0.5, 3),
-          Row(children: [
+          Wrap(spacing: 6, children: [
+            for (final preset in const [
+              (2560, 1600),
+              (1920, 1200),
+              (1280, 800),
+              (2560, 1440),
+              (1920, 1080),
+              (2160, 1440),
+              (1600, 1200)
+            ])
+              ActionChip(
+                  label: Text('${preset.$1} × ${preset.$2}'),
+                  onPressed: () {
+                    edit('width', preset.$1);
+                    edit('height', preset.$2);
+                    setState(() => resolutionRevision++);
+                  }),
+          ]),
+          Row(key: ValueKey(resolutionRevision), children: [
             Expanded(child: number('width', 'Width', 2560, 640, 4096)),
             const SizedBox(width: 16),
             Expanded(child: number('height', 'Height', 1600, 480, 2560))

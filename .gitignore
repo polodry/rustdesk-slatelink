@@ -64,3 +64,4 @@ flutter/*.sh
 
 /flutter/android/build/
 /slatelink/slatelink-host/target/
+/flutter/android/.kotlin/

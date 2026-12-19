@@ -41,6 +41,24 @@ void main() {
     expect(place(main, peer, 'above'), [-1920, -1340]);
     expect(place(main, peer, 'below'), [-1920, 1300]);
   });
+  testWidgets('screen map preserves left and right positions', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: ScreenMap([
+      {
+        'name': 'Left',
+        'bbox': [-1920, 0, 1920, 1200],
+        'me': true
+      },
+      {
+        'name': 'Right',
+        'bbox': [0, 0, 2304, 1440],
+        'me': false
+      },
+    ]))));
+    expect(tester.getCenter(find.text('Left')).dx,
+        lessThan(tester.getCenter(find.text('Right')).dx));
+  });
   testWidgets('Linux tab loads display and input controls', (tester) async {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -48,6 +66,12 @@ void main() {
                 read: () async => {}, kvm: (_) async => {'devices': []}))));
     await tester.pump();
     expect(find.text('Display & placement'), findsOneWidget);
+    await tester.ensureVisible(find.text('1280 × 800'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1280 × 800'));
+    await tester.pump();
+    expect(find.text('1280'), findsOneWidget);
+    expect(find.text('800'), findsOneWidget);
     expect(find.text('S Pen'), findsOneWidget);
     expect(find.text('Forward input'), findsOneWidget);
   });
