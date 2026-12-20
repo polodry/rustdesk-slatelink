@@ -1,14 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'store.dart';
+import 'enrollment.dart';
+import 'profiles.dart';
 import 'settings.dart';
 
 /// Created by the remote page only after RustDesk has delivered an image.
 /// Keep the authorized session open so fallback does not require a new login.
 class SlateHandoff {
   SlateHandoff(this.context, this.id, this.hostname, this.authorized,
-      {this.read = SlateStore.read});
+      {this.read = SlateStore.read, this.enrollment});
+  final RustDeskEnrollment? enrollment;
+  bool _tried = false;
   final Future<Config> Function() read;
   final BuildContext context;
   final String id, hostname;
@@ -19,6 +24,7 @@ class SlateHandoff {
 
   void stop() {
     _closed = true;
+    enrollment?.cancel();
     _timer?.cancel();
     if (_active) unawaited(SlateStore.channel.invokeMethod<void>('stop'));
   }
@@ -52,6 +58,41 @@ class SlateHandoff {
       final state =
           await SlateStore.channel.invokeMethod<String>('prepare', prefs);
       if (_closed || !context.mounted || !authorized()) return;
+      if (state == 'unpaired' &&
+          !_tried &&
+          enrollment != null &&
+          prefs['use_usb'] != true) {
+        _tried = true;
+        bool live() =>
+            !_closed &&
+            context.mounted &&
+            authorized() &&
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+        final result = await enrollment!.pair(prefs, live);
+        if (!live()) return;
+        if (result == 'locked') {
+          _tried = false;
+          _later(15);
+          return;
+        }
+        if (result == 'paired') {
+          _later(1);
+          final pcs = savedPCs(await SlateStore.read());
+          for (final pc in pcs) {
+            if (pc['rustdesk_id'] == prefs['rustdesk_id'] &&
+                (pc['pc_name'] ?? '') == '') {
+              pc['pc_name'] = hostname;
+              await SlateStore.save({'profiles': jsonEncode(pcs)});
+              break;
+            }
+          }
+        } else {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+              content: Text(
+                  'Staying on RustDesk. SlateLink pairing needs an updated agent, file transfer and a local network connection.')));
+        }
+        return;
+      }
       if (state != 'ready') {
         _ready = 0;
         if (state == 'locked' || ++_misses < 3) _later(4);

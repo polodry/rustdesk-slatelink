@@ -63,6 +63,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from slatelink_pairing import RustDeskPairs
 from slatelink_common import (  # noqa: E402
     AUDIO_PORT,
     MIC_PORT,
@@ -952,6 +953,11 @@ class Agent:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.token = load_token()
+        self.pairs = None
+        try:
+            self.pairs = RustDeskPairs(TOKEN_PATH.parent, socket.gethostname())
+        except (OSError, ValueError, AttributeError):
+            log("RustDesk enrollment unavailable. Check the private pairing directory.")
         self.host_bin = host_binary()
         self.adb_bin = adb_binary()
         self.direct = DirectLink()
@@ -1385,20 +1391,28 @@ class Handler(socketserver.StreamRequestHandler):
                 opts = dict(p.split("=", 1) for p in rest if "=" in p)
                 verb = verb.upper()
                 if verb == "HELLO" and "probe" in opts:
-                    self.reply(readiness(AGENT.token, opts["probe"], opts.get("proof", "")))
+                    if "device" in opts and AGENT.pairs:
+                        self.reply(AGENT.pairs.probe(opts["device"], opts["probe"], opts.get("proof", ""), readiness))
+                    else:
+                        self.reply(readiness(AGENT.token, opts["probe"], opts.get("proof", "")))
                     return
                 if verb == "HELLO":
-                    if not authed and (local or secrets.compare_digest(opts.get("token", ""), AGENT.token)):
+                    device = opts.get("device")
+                    if device:
+                        valid = AGENT.pairs and AGENT.pairs.authenticate(device, self.reply, self.rfile.readline)
+                    else:
+                        valid = local or secrets.compare_digest(opts.get("token", "").encode(), AGENT.token.encode())
+                    if not authed and valid:
                         authed = True
                         self.request.settimeout(self.timeout)
                     if not authed:
                         log(f"Rejected control connection from {peer} (not paired)")
-                        self.reply("ERR unauthorized: connect the tablet over USB once to pair")
+                        self.reply("ERR unauthorized: pair with RustDesk or USB")
                         return
                     # The token is only handed out over loopback (USB tunnel or this PC).
                     macs = wake_macs()
                     info = f" host={socket.gethostname()}" + (f" mac={macs}" if macs else "")
-                    self.reply((f"OK token={AGENT.token}" if local else "OK") + info)
+                    self.reply((f"OK token={AGENT.token}" if local and not device else "OK") + info)
                     continue
                 if not authed:
                     self.reply("ERR unauthorized")
@@ -1617,6 +1631,11 @@ def main() -> int:
     while not stop.is_set():
         AGENT.housekeeping()
         if time.monotonic() >= next_adb:
+            if AGENT.pairs:
+                try:
+                    AGENT.pairs.refresh()
+                except OSError:
+                    log("Could not refresh RustDesk invitation")
             AGENT.poll_adb()
             next_adb = time.monotonic() + ADB_POLL_S
         stop.wait(0.5)

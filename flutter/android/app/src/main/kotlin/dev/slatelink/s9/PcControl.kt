@@ -117,13 +117,13 @@ class PcControl(
 
     private fun hello(out: OutputStream, reader: BufferedReader, ip: String = ""): Boolean {
         val token = prefs.getString("pc_token", "") ?: ""
-        val reply = send(out, reader, if (token.isEmpty()) "HELLO 1" else "HELLO 1 token=$token")
+        val reply = RustDeskTicket.hello(token) { send(out, reader, it) }
         if (!reply.startsWith("OK")) {
-            onStatus("PC: not paired — plug in USB once")
+            onStatus("PC: sign in with RustDesk or pair via USB")
             return false
         }
         Regex("token=(\\S+)").find(reply)?.groupValues?.get(1)?.let { t ->
-            if (t != token) prefs.edit().putString("pc_token", t).apply()
+            if (useUsbTunnel && !token.startsWith("RL1:") && t != token) prefs.edit().putString("pc_token", t).apply()
         }
         WakeOnLan.rememberFromHello(prefs, reply, ip)
         return true

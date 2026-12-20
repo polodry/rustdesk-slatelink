@@ -73,7 +73,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                     title: Text(paired != null
                         ? 'Paired with $paired'
                         : old == null
-                            ? 'Add device'
+                            ? 'Pair with RustDesk'
                             : 'Edit device'),
                     content: SingleChildScrollView(
                         child: Form(
@@ -86,7 +86,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                                       decoration: const InputDecoration(
                                           labelText: 'RustDesk ID',
                                           helperText:
-                                              'Optional for a paired SlateLink PC'),
+                                              'Use the ID shown on the PC'),
                                       validator: (v) => v!.trim().isEmpty &&
                                               name.text.trim().isEmpty
                                           ? 'Enter an ID or a paired hostname'
@@ -127,7 +127,9 @@ class _StreamDevicesState extends State<StreamDevices> {
                               });
                             }
                           },
-                          child: const Text('Save'))
+                          child: Text(old == null && paired == null && !usb
+                              ? 'Save and connect'
+                              : 'Save'))
                     ])));
     if (result == null || !mounted) return;
     final next = [...pcs];
@@ -138,6 +140,13 @@ class _StreamDevicesState extends State<StreamDevices> {
       next[i] = result;
     }
     await save(next);
+    if (mounted &&
+        old == null &&
+        paired == null &&
+        result['rustdesk_id'] != '' &&
+        result['use_usb'] != true) {
+      await open(result, 'auto');
+    }
   }
 
   Future<void> pair() async {
@@ -170,7 +179,7 @@ class _StreamDevicesState extends State<StreamDevices> {
         status = switch (state) {
           'locked' => 'PC locked. Use RustDesk to sign in.',
           'unpaired' =>
-            'No matching key. Add the RustDesk ID for compatibility or pair via USB.',
+            'Add the RustDesk ID to pair automatically or choose Pair via USB.',
           _ =>
             'Could not verify the SlateLink agent. Check the address and transport or use RustDesk.'
         };
@@ -203,6 +212,10 @@ class _StreamDevicesState extends State<StreamDevices> {
                 ]));
     if (ok != true) return;
     final next = [...pcs]..remove(pc);
+    final id = pc['rustdesk_id'] ?? '';
+    if (id.isNotEmpty && !next.any((p) => p['rustdesk_id'] == id)) {
+      await SlateStore.channel.invokeMethod<void>('forgetRustDesk', id);
+    }
     if ((pc['pc_name'] ?? '').isNotEmpty &&
         !next.any((p) => p['pc_name'] == pc['pc_name'])) {
       await SlateStore.channel.invokeMethod<void>('forget', pc['pc_name']);
@@ -226,11 +239,11 @@ class _StreamDevicesState extends State<StreamDevices> {
                               FilledButton.icon(
                                   onPressed: () => run(() => edit()),
                                   icon: const Icon(Icons.add),
-                                  label: const Text('Add device')),
+                                  label: const Text('Pair with RustDesk')),
                               OutlinedButton.icon(
                                   onPressed: () => run(pair),
                                   icon: const Icon(Icons.usb),
-                                  label: const Text('Pair SlateLink via USB')),
+                                  label: const Text('Pair via USB')),
                             ]),
                             if (busy) const LinearProgressIndicator(),
                             if (status.isNotEmpty)
@@ -245,7 +258,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                             const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
-                                    'Auto signs in with RustDesk and tries SlateLink on a verified PC. Performance tries SlateLink first and falls back to RustDesk when an ID is saved.')),
+                                    'Sign in once with your RustDesk ID and password. Auto uses encrypted RustDesk file transfer to pair SlateLink on a supported PC. USB pairing is optional.')),
                             for (final pc in pcs) card(pc),
                             if (pcs.isEmpty)
                               const ListTile(
@@ -284,6 +297,10 @@ class _StreamDevicesState extends State<StreamDevices> {
               const SizedBox(height: 12),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 if (id.isNotEmpty)
+                  FilledButton(
+                      onPressed: () => run(() => open(pc, 'auto')),
+                      child: const Text('Auto • RustDesk sign-in')),
+                if (id.isNotEmpty)
                   OutlinedButton(
                       onPressed: () => run(() => open(pc, 'standard')),
                       child: const Text('RustDesk • Compatibility')),
@@ -292,10 +309,6 @@ class _StreamDevicesState extends State<StreamDevices> {
                       onPressed: () => run(() => open(pc, 'performance')),
                       icon: const Icon(Icons.bolt),
                       label: const Text('SlateLink • Performance')),
-                if (id.isNotEmpty)
-                  TextButton(
-                      onPressed: () => run(() => open(pc, 'auto')),
-                      child: const Text('Auto')),
               ])
             ])));
   }

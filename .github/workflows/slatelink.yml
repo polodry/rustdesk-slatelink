@@ -41,5 +41,5 @@ jobs:
       - working-directory: flutter
         run: |
           flutter pub get --enforce-lockfile
-          dart analyze lib/slatelink test/slatelink_test.dart
-          flutter test --no-pub test/slatelink_test.dart
+          dart analyze lib/slatelink test/slatelink_test.dart test/slatelink_enrollment_test.dart
+          flutter test --no-pub test/slatelink_test.dart test/slatelink_enrollment_test.dart

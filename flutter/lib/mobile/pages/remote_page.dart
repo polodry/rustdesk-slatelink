@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter_hbb/slatelink/handoff.dart';
+import 'package:flutter_hbb/slatelink/enrollment.dart';
+import '../rustdesk_pairing.dart';
 import 'package:flutter_hbb/slatelink/store.dart';
 
 import 'package:flutter/material.dart';
@@ -159,7 +161,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             model.secure == true && model.direct == true && model.keyboard &&
             model.slateAllowed && inputModel.keyboardInputAllowed;
         _handoff?.stop();
-        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized, read: () async => requested)..start();
+        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized,
+            enrollment: RustDeskEnrollment(PairingTransfer(gFFI.sessionId), peer.username),
+            read: () async => requested)..start();
         model.stopSlateLink = _handoff!.stop;
       }
       gFFI.recordingModel

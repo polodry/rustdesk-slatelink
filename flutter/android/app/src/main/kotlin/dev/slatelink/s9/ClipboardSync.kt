@@ -208,9 +208,13 @@ class ClipboardSync(
                     val input = BufferedInputStream(s.getInputStream())
                     val out = s.getOutputStream()
                     val token = prefs.getString("pc_token", "") ?: ""
-                    out.write("HELLO 1${if (token.isEmpty()) "" else " token=$token"}\nCLIPBOARD 1\n".toByteArray())
-                    out.flush()
-                    if (!readLine(input).startsWith("OK") || !readLine(input).startsWith("OK")) {
+                    fun exchange(line: String): String {
+                        out.write((line + "\n").toByteArray())
+                        out.flush()
+                        return readLine(input)
+                    }
+                    if (!RustDeskTicket.hello(token, ::exchange).startsWith("OK") ||
+                        !exchange("CLIPBOARD 1").startsWith("OK")) {
                         Thread.sleep(5_000) // not paired yet
                         return@use
                     }
