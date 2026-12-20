@@ -47,7 +47,7 @@ class SlateHandoff {
           (prefs['pc_name'] ?? '').toString().toLowerCase() !=
               hostname.toLowerCase()) return;
       final state =
-          await SlateStore.channel.invokeMethod<String>('probe', hostname);
+          await SlateStore.channel.invokeMethod<String>('prepare', prefs);
       if (_closed || !context.mounted || !authorized()) return;
       if (state != 'ready') {
         _ready = 0;

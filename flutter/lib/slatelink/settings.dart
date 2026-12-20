@@ -29,11 +29,6 @@ class SlateSettings extends StatefulWidget {
     }
   }
 
-  static Future<String> linkedId() async {
-    final options = await SlateStore.read();
-    return (options['rustdesk_id'] as String? ?? '').replaceAll(' ', '');
-  }
-
   @override
   State<SlateSettings> createState() => _SlateSettingsState();
 }
@@ -55,7 +50,7 @@ class _SlateSettingsState extends State<SlateSettings> {
       final values = await widget.read();
       if (!mounted) return;
       setState(() {
-        data = values;
+        data = {...values};
         changes = {};
         revision++;
         ready = true;
@@ -68,14 +63,6 @@ class _SlateSettingsState extends State<SlateSettings> {
 
   Future<void> save() async {
     if (!form.currentState!.validate()) return;
-    if (Platform.isAndroid &&
-        data['engine'] != null &&
-        data['engine'] != 'standard' &&
-        !usePerformance(data, data['rustdesk_id'] ?? '')) {
-      setState(() => message =
-          'Enter a RustDesk ID and, for Wi-Fi, the matching PC name.');
-      return;
-    }
     if (changes.containsKey('width') || changes.containsKey('height')) {
       changes['aspect_preset'] =
           8; // Preserve explicit dimensions when the advanced panel opens.
@@ -259,21 +246,12 @@ class _SlateSettingsState extends State<SlateSettings> {
       ];
   List<Widget> android() => [
         group('Connection', Icons.bolt, [
-          choice('engine', 'Connect button', {
-            'standard': 'RustDesk',
-            'auto': 'Auto • RustDesk login, then SlateLink',
-            'performance': 'SlateLink after login • no retry'
-          }),
-          field('rustdesk_id', 'Linked RustDesk ID'),
-          field('pc_name', 'SlateLink PC name'),
-          const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                  'RustDesk authenticates linked PCs first. Use the same host name and address as the paired SlateLink agent. Leave the ID empty for standalone USB pairing.')),
-          toggle('use_usb', 'Use USB-C instead of Wi-Fi'),
+          const ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Devices & streams'),
+              subtitle: Text(
+                  'Choose a PC, pair over USB or switch stream types on the Connection page. These settings apply to SlateLink sessions.')),
           toggle('direct_mode', 'Wi-Fi Direct', false),
-          field('host_ip', 'Paired PC address', '192.168.1.10'),
-          toggle('pc_auto', 'Start and stop the PC stream'),
         ]),
         group('Display & audio', Icons.tablet, [
           choice('pc_mode', 'Display mode', {
@@ -288,9 +266,10 @@ class _SlateSettingsState extends State<SlateSettings> {
           toggle('mic_enabled', 'Send microphone', false),
         ]),
         group('Input & sharing', Icons.touch_app, [
-          toggle('forward_input', 'Forward input'),
+          toggle('forward_input', 'Forward keyboard and mouse'),
           toggle('touch_enabled', 'Touch'),
-          toggle('touchpad_mode', 'Touchpad mode'),
+          toggle('touchpad_mode',
+              'Use touch as a trackpad • off for direct touch'),
           toggle('palm_rejection', 'Palm rejection'),
           toggle('gamepad', 'Gamepad'),
           toggle('clipboard', 'Share clipboard'),

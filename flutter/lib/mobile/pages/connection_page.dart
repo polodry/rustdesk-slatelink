@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/settings.dart';
+import 'package:flutter_hbb/slatelink/profiles.dart';
+import 'package:flutter_hbb/slatelink/store.dart';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
@@ -100,6 +101,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
+    SlateStore.nextAuto = null;
     connect(context, _idController.id);
   }
 
@@ -355,17 +357,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
       w,
       if (!isWeb && isAndroid && !bind.isDisableSettings())
         TextButton.icon(
-          onPressed: () async {
-            final id = await SlateSettings.linkedId();
-            if (!mounted) return;
-            if (id.isNotEmpty) {
-              connect(context, id);
-            } else {
-              await SlateSettings.launch(context);
-            }
-          },
-          icon: const Icon(Icons.bolt),
-          label: const Text('SlateLink • linked PC'),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => StreamDevices(
+              initialId: _idController.id,
+              connect: (id) { if (mounted) connect(context, id); },
+            ),
+          )),
+          icon: const Icon(Icons.devices),
+          label: const Text('Devices & streams'),
         ),
     ]);
     return Align(

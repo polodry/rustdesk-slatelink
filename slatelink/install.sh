@@ -31,6 +31,7 @@ for name in host kvm agent gui; do
     path="$prefix/bin/slatelink-$name"
     if [[ -L "$path" ]]; then
         case "$(readlink "$path")" in
+            "$prefix/lib/slatelink/slatelink-kvm"|\
             "$prefix/lib/slatelink/slatelink-host"|\
             "$HOME/Projects/slatelink/slatelink-panel/slatelink_agent.py"|\
             "$HOME/Projects/rustdesk-slatelink/slatelink/slatelink-panel/slatelink_agent.py")

@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'package:flutter_hbb/slatelink/profiles.dart';
 import 'dart:async';
 import 'package:flutter_hbb/slatelink/handoff.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,49 @@ import 'package:flutter_hbb/slatelink/settings.dart';
 import 'package:flutter_hbb/slatelink/store.dart';
 
 void main() {
+  test('migrate the old host without leaking keys and keep multiple devices',
+      () {
+    final pc = savedPCs(
+            {'pc_name': 'gaming', 'rustdesk_id': '123', 'pc_token': 'hidden'})
+        .single;
+    expect(pc.containsKey('pc_token'), isFalse);
+    final list = savedPCs({
+      'profiles': jsonEncode([
+        pc,
+        {'rustdesk_id': '456'}
+      ])
+    });
+    expect(list.length, 2);
+    expect(list.last['rustdesk_id'], '456');
+    expect(savedPCs({'profiles': '[]', 'pc_name': 'gaming'}), isEmpty);
+  });
+  test('automatic switching requires a matching single-use selection', () {
+    final pc = {'rustdesk_id': '123', 'pc_name': 'gaming', 'engine': 'auto'};
+    SlateStore.nextAuto = pc;
+    expect(SlateStore.takeAuto('456'), isNull);
+    expect(SlateStore.takeAuto('123'), isNull);
+    SlateStore.nextAuto = pc;
+    expect(SlateStore.takeAuto('123'), pc);
+    expect(SlateStore.takeAuto('123'), isNull);
+  });
+  testWidgets('pair a nearby PC from the desktop tab', (tester) async {
+    final requests = <Config>[];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: SingleChildScrollView(child: SlateDevices(kvm: (req) async {
+      requests.add(req);
+      return {
+        'devices': [],
+        'discovered': [
+          {'name': 'desk', 'id': '1'}
+        ]
+      };
+    })))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pair'));
+    await tester.pumpAndSettle();
+    expect(requests[1], {'cmd': 'pair', 'id': '1'});
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('consent, lock, stable readiness and revocation', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final calls = <String>[];
@@ -37,7 +82,7 @@ void main() {
     for (final seconds in [2, 4, 2]) {
       await tester.pump(Duration(seconds: seconds));
     }
-    expect(calls, ['probe', 'probe', 'probe', 'start']);
+    expect(calls, ['prepare', 'prepare', 'prepare', 'start']);
     allowed = false;
     handoff.stop();
     await tester.pump(const Duration(seconds: 10));

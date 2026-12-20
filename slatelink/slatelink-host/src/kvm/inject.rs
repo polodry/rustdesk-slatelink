@@ -29,6 +29,8 @@ pub struct Injector {
     /// but never press past it, which edge/corner pressure features need).
     edge: VirtualDevice,
     push_acc: (f64, f64),
+    gnome: bool,
+    at_corner: bool,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u16>,
     /// This device's monitors (own coordinates): the absolute range spans their bounding box.
@@ -96,6 +98,9 @@ impl Injector {
             pointer,
             edge,
             push_acc: (0.0, 0.0),
+            gnome: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
+                .split(':').any(|d| d.eq_ignore_ascii_case("gnome")),
+            at_corner: false,
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             space: Rect::new(0.0, 0.0, 1920.0, 1080.0),
@@ -106,6 +111,7 @@ impl Injector {
     }
 
     pub fn set_monitors(&mut self, monitors: &[Rect]) {
+        self.at_corner = false;
         if let Some(b) = bbox(monitors) {
             if b.w >= 1.0 && b.h >= 1.0 {
                 self.space = b;
@@ -116,6 +122,15 @@ impl Injector {
     /// Absolute pointer position in this device's own logical coordinates.
     pub fn move_to(&mut self, x: f64, y: f64) -> Result<()> {
         let s = self.space;
+        // Mutter needs relative motion *into* its overview barrier. An absolute
+        // warp to (0,0) can land beyond it. Approach from inside once, then let
+        // the controller's real Push events build pressure without more warps.
+        let corner = self.gnome && self.buttons.is_empty() && x == s.x && y == s.y;
+        if corner && self.at_corner {
+            return Ok(());
+        }
+        self.at_corner = corner;
+        let (x, y) = if corner { (x + 4.0, y + 4.0) } else { (x, y) };
         // Pixel centres: x in [s.x, s.right()) -> [0, ABS_MAX].
         let ax = (((x - s.x) / s.w) * ABS_MAX as f64).round().clamp(0.0, ABS_MAX as f64) as i32;
         let ay = (((y - s.y) / s.h) * ABS_MAX as f64).round().clamp(0.0, ABS_MAX as f64) as i32;
@@ -123,6 +138,7 @@ impl Injector {
             InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_X.0, ax),
             InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_Y.0, ay),
         ])?;
+        if corner { self.push(-8.0, -8.0)?; }
         Ok(())
     }
 

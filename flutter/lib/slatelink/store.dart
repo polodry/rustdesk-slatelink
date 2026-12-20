@@ -6,6 +6,15 @@ import 'package:flutter/services.dart';
 typedef Config = Map<String, dynamic>;
 
 class SlateStore {
+  // Single-use request from the device picker. Ordinary RustDesk sessions
+  // never inherit a previously saved engine preference.
+  static Config? nextAuto;
+  static Config? takeAuto(String id) {
+    final request = nextAuto;
+    nextAuto = null;
+    return request != null && usePerformance(request, id) ? request : null;
+  }
+
   static const channel = MethodChannel('slatelink/session');
   static File get config =>
       File('${Platform.environment['HOME']}/.config/slatelink/config.json');

@@ -390,6 +390,9 @@ class SlateLinkSession(
     /** Wi-Fi: where the PC is right now (what it announces; the saved address as fallback). */
     private fun pcTarget(current: String?): String {
         val s = settings
+        // Keep the media, clipboard and input channels on the same verified PC.
+        if (prefs.getBoolean("verified_target", false) && !s.wantDirect &&
+            s.pcName.isNotEmpty() && s.hostIpName == s.pcName) return s.hostIp
         // Sticky: the address in use, else the last PC used (Automatic with two PCs on).
         discovery.best(preferDirect = s.wantDirect, current = current ?: s.hostIp, pcName = s.pcName)?.let { return it }
         // Not announced (yet): the saved address, but only if it belongs to the chosen PC;
@@ -402,7 +405,7 @@ class SlateLinkSession(
 
     /** Connected to the PC at [ip]: input goes there too, and it becomes the saved fallback. */
     private fun onPcAddress(ip: String) {
-        val name = discovery.nameOf(ip) ?: ""
+        val name = discovery.nameOf(ip) ?: settings.hostIpName.takeIf { ip == settings.hostIp }.orEmpty()
         if (settings.useUsb || (ip == settings.hostIp && name == settings.hostIpName)) return
         Log.i(TAG, "PC address is now $ip ($name)")
         settings = settings.copy(hostIp = ip, hostIpName = name)

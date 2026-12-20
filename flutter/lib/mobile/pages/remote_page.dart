@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter_hbb/slatelink/handoff.dart';
+import 'package:flutter_hbb/slatelink/store.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -147,8 +148,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.chatModel
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
+    final requested = SlateStore.takeAuto(widget.id);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
-      if (mounted && !isWeb && isAndroid && !bind.isDisableSettings() &&
+      if (requested != null && mounted && !isWeb && isAndroid && !bind.isDisableSettings() &&
           peerId == widget.id && widget.forceRelay != true) {
         final model = gFFI.ffiModel;
         final peer = model.pi;
@@ -157,7 +159,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             model.secure == true && model.direct == true && model.keyboard &&
             model.slateAllowed && inputModel.keyboardInputAllowed;
         _handoff?.stop();
-        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized)..start();
+        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized, read: () async => requested)..start();
         model.stopSlateLink = _handoff!.stop;
       }
       gFFI.recordingModel

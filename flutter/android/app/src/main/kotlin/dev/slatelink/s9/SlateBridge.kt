@@ -18,14 +18,24 @@ internal class SlateBridge(private val activity: Activity) {
     private val flags = setOf("use_usb","aspect_fit","palm_rejection","touch_enabled","touchpad_mode",
         "forward_input","audio_enabled","mic_enabled","pc_auto","direct_mode","pin_app","clipboard",
         "block_gestures","game_mode","gamepad")
-    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine")
+    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine","profiles")
 
-    private fun probe(host: String): String {
-        val prefs = Settings.prefs(activity)
-        val settings = Settings.load(prefs)
-        val key = prefs.getString("pc_token", null) ?: return "unpaired"
+    // Only the local ADB tunnel can return a new agent key. Never expose it to Dart.
+    private fun pairUsb(): String = Socket().use { socket ->
+        socket.connect(InetSocketAddress("127.0.0.1", SlateLinkConst.CONTROL_PORT), 800)
+        socket.soTimeout = 2500
+        socket.getOutputStream().write("HELLO 1\n".toByteArray())
+        val reply = socket.getInputStream().bufferedReader().readLine().orEmpty()
+        check(reply.startsWith("OK "))
+        val host = reply.split(' ').first { it.startsWith("host=") }.drop(5)
+        val key = reply.split(' ').first { it.startsWith("token=") }.drop(6)
+        check(host.isNotBlank() && key.isNotBlank())
+        Settings.prefs(activity).edit().putString("agent:$host", key).apply()
+        host
+    }
+
+    private fun probe(host: String, address: String, key: String): String {
         if (key.isBlank() || host.isBlank()) return "unpaired"
-        val address = if (settings.useUsb) "127.0.0.1" else settings.hostIp
         if (!android.util.Patterns.IP_ADDRESS.matcher(address).matches()) return "offline"
         fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
         val nonce = hex(ByteArray(16).also { SecureRandom().nextBytes(it) })
@@ -54,11 +64,63 @@ internal class SlateBridge(private val activity: Activity) {
     fun register(messenger: BinaryMessenger) {
         MethodChannel(messenger, "slatelink/session").setMethodCallHandler { call, result ->
             val prefs = Settings.prefs(activity)
+            val oldHost = prefs.getString("pc_name", "").orEmpty()
+            if (!prefs.contains("migrated_agents")) {
+                val edit = prefs.edit().putBoolean("migrated_agents", true)
+                if (oldHost.isNotBlank() && prefs.contains("pc_token"))
+                    edit.putString("agent:$oldHost", prefs.getString("pc_token", null))
+                edit.apply()
+            }
             when (call.method) {
+                "pairUsb" -> thread(name = "SlatePair") {
+                    val name = runCatching { pairUsb() }.getOrNull()
+                    activity.runOnUiThread { result.success(name) }
+                }
+                "forget" -> {
+                    val name = call.arguments as String
+                    val edit = prefs.edit().remove("agent:$name")
+                    if (oldHost == name) edit.remove("pc_token").remove("host_ip_name")
+                    edit.apply()
+                    result.success(null)
+                }
+                "prepare" -> {
+                    val host = call.argument<String>("pc_name").orEmpty()
+                    val ip = call.argument<String>("host_ip").orEmpty()
+                    val usb = call.argument<Boolean>("use_usb") == true
+                    val key = prefs.getString("agent:$host", "").orEmpty()
+                    thread(name = "SlatePrepare") {
+                        var target = if (usb) "127.0.0.1" else ip
+                        fun checkHost() = runCatching { probe(host, target, key) }.getOrDefault("offline")
+                        var state = checkHost()
+                        if (!usb && state == "offline" && key.isNotBlank()) {
+                            val discovery = PcDiscovery(activity)
+                            try {
+                                discovery.start()
+                                discovery.setActive(true)
+                                Thread.sleep(1600)
+                                target = discovery.best(false, null, host) ?: ip
+                                state = checkHost()
+                            } finally { discovery.stop() }
+                        }
+                        activity.runOnUiThread {
+                            if (state == "ready" && pending == null && prefs.getString("agent:$host", null) == key) {
+                                prefs.edit().putString("pc_name", host).putString("pc_token", key)
+                                    .putString("host_ip", if (usb) ip else target)
+                                    .putString("host_ip_name", if (usb) "" else host)
+                                    .putBoolean("pc_auto", true).putBoolean("use_usb", usb)
+                                    .putBoolean("verified_target", true).apply()
+                                result.success(state)
+                            } else result.success(if (state == "ready") "busy" else state)
+                        }
+                    }
+                }
                 "probe" -> {
                     val host = call.arguments as? String ?: ""
                     thread(name = "SlateReadiness") {
-                        val state = runCatching { probe(host) }.getOrDefault("offline")
+                        val settings = Settings.load(prefs)
+                        val address = if (settings.useUsb) "127.0.0.1" else settings.hostIp
+                        val key = prefs.getString("agent:$host", "").orEmpty()
+                        val state = runCatching { probe(host, address, key) }.getOrDefault("offline")
                         activity.runOnUiThread { result.success(state) }
                     }
                 }

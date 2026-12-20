@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'store.dart';
@@ -24,22 +25,40 @@ class _SlateDevicesState extends State<SlateDevices> {
   Config? state;
   String error = '';
   bool busy = false;
+  Timer? refresh;
+  final code = TextEditingController();
+  final address = TextEditingController();
+
+  @override
+  void dispose() {
+    refresh?.cancel();
+    code.dispose();
+    address.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
     request();
+    refresh = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!busy && mounted && TickerMode.of(context)) request(null, true);
+    });
   }
 
-  Future<void> request([Config? command]) async {
+  Future<void> request([Config? command, bool silent = false]) async {
     if (busy) return;
-    setState(() {
-      busy = true;
-      error = '';
-    });
+    busy = true;
+    if (!silent) setState(() => error = '');
     try {
       if (command != null) await widget.kvm(command);
       final response = await widget.kvm({'cmd': 'status'});
-      if (mounted) setState(() => state = response);
+      if (mounted) {
+        setState(() {
+          state = response;
+          if (command?['cmd'] == 'pair_code') code.clear();
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() => error = e is SocketException
@@ -47,7 +66,8 @@ class _SlateDevicesState extends State<SlateDevices> {
             : e.toString());
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      busy = false;
+      if (mounted && !silent) setState(() {});
     }
   }
 
@@ -61,6 +81,9 @@ class _SlateDevicesState extends State<SlateDevices> {
   @override
   Widget build(BuildContext context) {
     final devices = (state?['devices'] as List? ?? []).cast<Config>();
+    final pairing = state?['pairing'] ?? {};
+    final incoming = pairing['incoming'];
+    final outgoing = pairing['outgoing'];
     final me = devices.where((d) => d['me'] == true).firstOrNull;
     return Card(
         margin: const EdgeInsets.only(bottom: 14),
@@ -83,6 +106,8 @@ class _SlateDevicesState extends State<SlateDevices> {
                       ]),
                       if (error.isNotEmpty) Text(error),
                       if (me != null) ...[
+                        Text(
+                            'Edge capture • ${state?['capture'] ?? 'unknown'}'),
                         ScreenMap(devices),
                         Text(
                             'Relative to ${me['name']} • changes take effect immediately'),
@@ -118,6 +143,57 @@ class _SlateDevicesState extends State<SlateDevices> {
                                   child: Text(side))
                           ]),
                         ],
+                      ],
+                      if (state != null) ...[
+                        const Divider(),
+                        Text('Pair another computer',
+                            style: Theme.of(context).textTheme.titleSmall),
+                        const Text(
+                            'For shared mouse, keyboard and clipboard. Use the Connection page for RustDesk sessions.'),
+                        if (incoming != null)
+                          SelectableText(
+                              "Enter ${incoming['code']} on ${incoming['name']}",
+                              style: Theme.of(context).textTheme.titleLarge),
+                        if ((pairing['message'] ?? '').isNotEmpty)
+                          Text(pairing['message']),
+                        if (outgoing?['state'] == 'enter_code')
+                          TextField(
+                              controller: code,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                  labelText: 'Code shown on the other PC',
+                                  suffixIcon: IconButton(
+                                      icon: const Icon(Icons.check),
+                                      tooltip: 'Confirm pairing',
+                                      onPressed: () => request({
+                                            'cmd': 'pair_code',
+                                            'code': code.text.trim()
+                                          })))),
+                        if (incoming != null || outgoing != null)
+                          TextButton(
+                              onPressed: () => request({'cmd': 'pair_cancel'}),
+                              child: const Text('Cancel pairing'))
+                        else ...[
+                          for (final pc in state?['discovered'] ?? [])
+                            ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(pc['name']),
+                                trailing: OutlinedButton(
+                                    onPressed: () => request(
+                                        {'cmd': 'pair', 'id': pc['id']}),
+                                    child: const Text('Pair'))),
+                          TextField(
+                              controller: address,
+                              decoration: InputDecoration(
+                                  labelText: 'Pair by IP address',
+                                  suffixIcon: IconButton(
+                                      icon: const Icon(Icons.add_link),
+                                      tooltip: 'Pair by address',
+                                      onPressed: () => request({
+                                            'cmd': 'pair',
+                                            'addr': address.text.trim()
+                                          })))),
+                        ]
                       ],
                       TextButton(
                           onPressed: () async {

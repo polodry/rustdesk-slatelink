@@ -813,6 +813,11 @@ mod tests {
         let (m, _) = tablet_recv.recv_from(&mut buf).expect("retransmitted packet");
         assert_eq!(m, original.len());
         assert_eq!(&buf[..m], &original[..]);
+        // UDP delivery can wake the receiver before the worker accounts for the send.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while cache.stats().1 == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(cache.stats(), (1, 1, 0));
         pipe.stop();
     }
