@@ -18,7 +18,9 @@ mv -Tf "$stage/current" "$base/current"
 ln -sfn "$base/current/rustdesk" "$prefix/bin/rustdesk-slatelink"
 cat > "$prefix/share/applications/rustdesk-slatelink.desktop" <<DESKTOP
 [Desktop Entry]
-Name=RustDesk SlateLink
+Name=RustLink (RustDesk + SlateLink)
+StartupWMClass=rustdesk-slatelink
+Keywords=RustLink;RustDesk;SlateLink;
 Comment=Remote desktop and SlateLink display settings
 Exec="$prefix/bin/rustdesk-slatelink"
 Icon=$base/current/rustdesk.png
