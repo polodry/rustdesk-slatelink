@@ -11,30 +11,8 @@ import android.content.Intent
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** Never pass the agent's pairing token or other private preferences to Flutter. */
-internal class SlateBridge(private val activity: Activity) {
-    private val request = 0x534c
-    private var pending: MethodChannel.Result? = null
-    private val flags = setOf("use_usb","aspect_fit","palm_rejection","touch_enabled","touchpad_mode",
-        "forward_input","audio_enabled","mic_enabled","pc_auto","direct_mode","pin_app","clipboard",
-        "block_gestures","game_mode","gamepad")
-    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine","profiles")
-
-    // Only the local ADB tunnel can return a new agent key. Never expose it to Dart.
-    private fun pairUsb(): String = Socket().use { socket ->
-        socket.connect(InetSocketAddress("127.0.0.1", SlateLinkConst.CONTROL_PORT), 800)
-        socket.soTimeout = 2500
-        socket.getOutputStream().write("HELLO 1\n".toByteArray())
-        val reply = socket.getInputStream().bufferedReader().readLine().orEmpty()
-        check(reply.startsWith("OK "))
-        val host = reply.split(' ').first { it.startsWith("host=") }.drop(5)
-        val key = reply.split(' ').first { it.startsWith("token=") }.drop(6)
-        check(host.isNotBlank() && key.isNotBlank())
-        Settings.prefs(activity).edit().putString("agent:$host", key).apply()
-        host
-    }
-
-    private fun probe(host: String, address: String, key: String): String {
+internal object SlateAgent {
+    fun probe(host: String, address: String, key: String): String {
         if (key.isBlank() || host.isBlank()) return "unpaired"
         if (!android.util.Patterns.IP_ADDRESS.matcher(address).matches()) return "offline"
         fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
@@ -60,6 +38,30 @@ internal class SlateBridge(private val activity: Activity) {
             if (tag == sign("$state:$nonce:$name")) state else "offline"
         }
     }
+}
+
+/** Never pass the agent's pairing token or other private preferences to Flutter. */
+internal class SlateBridge(private val activity: Activity) {
+    private val request = 0x534c
+    private var pending: MethodChannel.Result? = null
+    private val flags = setOf("use_usb","aspect_fit","palm_rejection","touch_enabled","touchpad_mode",
+        "forward_input","audio_enabled","mic_enabled","pc_auto","direct_mode","pin_app","clipboard",
+        "block_gestures","game_mode","gamepad")
+    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine","profiles")
+
+    // Only the local ADB tunnel can return a new agent key. Never expose it to Dart.
+    private fun pairUsb(): String = Socket().use { socket ->
+        socket.connect(InetSocketAddress("127.0.0.1", SlateLinkConst.CONTROL_PORT), 800)
+        socket.soTimeout = 2500
+        socket.getOutputStream().write("HELLO 1\n".toByteArray())
+        val reply = socket.getInputStream().bufferedReader().readLine().orEmpty()
+        check(reply.startsWith("OK "))
+        val host = reply.split(' ').first { it.startsWith("host=") }.drop(5)
+        val key = reply.split(' ').first { it.startsWith("token=") }.drop(6)
+        check(host.isNotBlank() && key.isNotBlank())
+        Settings.prefs(activity).edit().putString("agent:$host", key).remove("forgotten:${host.lowercase()}").apply()
+        host
+    }
 
     fun register(messenger: BinaryMessenger) {
         MethodChannel(messenger, "slatelink/session").setMethodCallHandler { call, result ->
@@ -78,8 +80,9 @@ internal class SlateBridge(private val activity: Activity) {
                 }
                 "forget" -> {
                     val name = call.arguments as String
-                    val edit = prefs.edit().remove("agent:$name")
-                    if (oldHost == name) edit.remove("pc_token").remove("host_ip_name")
+                    val edit = prefs.edit().putBoolean("forgotten:${name.lowercase()}", true)
+                    prefs.all.keys.filter { it.equals("agent:$name", true) }.forEach { edit.remove(it) }
+                    if (oldHost.equals(name, true)) edit.remove("pc_token").remove("host_ip_name")
                     edit.apply()
                     result.success(null)
                 }
@@ -87,23 +90,47 @@ internal class SlateBridge(private val activity: Activity) {
                     val host = call.argument<String>("pc_name").orEmpty()
                     val ip = call.argument<String>("host_ip").orEmpty()
                     val usb = call.argument<Boolean>("use_usb") == true
-                    val key = prefs.getString("agent:$host", "").orEmpty()
+                    if (pending != null || host.isBlank()) {
+                        result.success(if (pending != null) "busy" else "unpaired")
+                        return@setMethodCallHandler
+                    }
+                    // Older installations shared a key across PCs. Try only a nonce
+                    // proof, never a bearer token, until the named PC proves possession.
+                    val saved = prefs.all.filterKeys { it.startsWith("agent:") }
+                    val own = saved.keys.firstOrNull { it.equals("agent:$host", true) }
+                    val forgotten = "forgotten:${host.lowercase()}"
+                    val keys = if (prefs.getBoolean(forgotten, false)) emptyList()
+                        else if (own != null) listOfNotNull(saved[own] as? String)
+                        else saved.values.filterIsInstance<String>().distinct().take(8)
                     thread(name = "SlatePrepare") {
                         var target = if (usb) "127.0.0.1" else ip
-                        fun checkHost() = runCatching { probe(host, target, key) }.getOrDefault("offline")
+                        var key = ""
+                        fun checkHost(): String {
+                            for (candidate in keys) {
+                                val state = runCatching { SlateAgent.probe(host, target, candidate) }.getOrNull()
+                                if (state == "ready" || state == "locked") {
+                                    key = candidate
+                                    return state
+                                }
+                            }
+                            return if (own == null) "unpaired" else "offline"
+                        }
                         var state = checkHost()
-                        if (!usb && state == "offline" && key.isNotBlank()) {
+                        if (!usb && key.isEmpty() && keys.isNotEmpty()) {
                             val discovery = PcDiscovery(activity)
                             try {
                                 discovery.start()
                                 discovery.setActive(true)
                                 Thread.sleep(1600)
-                                target = discovery.best(false, null, host) ?: ip
-                                state = checkHost()
+                                discovery.best(false, null, host)?.let {
+                                    target = it
+                                    state = checkHost()
+                                }
                             } finally { discovery.stop() }
                         }
                         activity.runOnUiThread {
-                            if (state == "ready" && pending == null && prefs.getString("agent:$host", null) == key) {
+                            val stillSaved = prefs.all.any { (k, v) -> k.startsWith("agent:") && v == key }
+                            if (state == "ready" && pending == null && stillSaved && !prefs.getBoolean(forgotten, false)) {
                                 prefs.edit().putString("pc_name", host).putString("pc_token", key)
                                     .putString("host_ip", if (usb) ip else target)
                                     .putString("host_ip_name", if (usb) "" else host)
@@ -119,8 +146,8 @@ internal class SlateBridge(private val activity: Activity) {
                     thread(name = "SlateReadiness") {
                         val settings = Settings.load(prefs)
                         val address = if (settings.useUsb) "127.0.0.1" else settings.hostIp
-                        val key = prefs.getString("agent:$host", "").orEmpty()
-                        val state = runCatching { probe(host, address, key) }.getOrDefault("offline")
+                        val key = if (settings.pcName.equals(host, true)) prefs.getString("pc_token", "").orEmpty() else ""
+                        val state = runCatching { SlateAgent.probe(host, address, key) }.getOrDefault("offline")
                         activity.runOnUiThread { result.success(state) }
                     }
                 }

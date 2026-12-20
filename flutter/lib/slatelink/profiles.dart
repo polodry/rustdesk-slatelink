@@ -97,7 +97,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                                       decoration: const InputDecoration(
                                           labelText: 'SlateLink hostname',
                                           helperText:
-                                              'Leave empty for stock RustDesk')),
+                                              'Auto can use the RustDesk hostname')),
                                   SwitchListTile(
                                       contentPadding: EdgeInsets.zero,
                                       title:
@@ -159,10 +159,18 @@ class _StreamDevicesState extends State<StreamDevices> {
       final state =
           await SlateStore.channel.invokeMethod<String>('prepare', pc);
       if (!mounted) return;
+      if (state != 'ready' && id.isNotEmpty) {
+        // Keep a usable desktop even if the agent is missing or locked.
+        SlateStore.nextAuto = {...pc, 'engine': 'auto'};
+        Navigator.pop(context);
+        widget.connect(id);
+        return;
+      }
       if (state != 'ready') {
         status = switch (state) {
           'locked' => 'PC locked. Use RustDesk to sign in.',
-          'unpaired' => 'Pair this PC over USB before using SlateLink.',
+          'unpaired' =>
+            'No matching key. Add the RustDesk ID for compatibility or pair via USB.',
           _ =>
             'Could not verify the SlateLink agent. Check the address and transport or use RustDesk.'
         };
@@ -237,7 +245,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                             const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
-                                    'RustDesk works with standard clients. SlateLink uses a paired PC directly on your local network or USB. Auto signs in with RustDesk first.')),
+                                    'Auto signs in with RustDesk and tries SlateLink on a verified PC. Performance tries SlateLink first and falls back to RustDesk when an ID is saved.')),
                             for (final pc in pcs) card(pc),
                             if (pcs.isEmpty)
                               const ListTile(
@@ -284,7 +292,7 @@ class _StreamDevicesState extends State<StreamDevices> {
                       onPressed: () => run(() => open(pc, 'performance')),
                       icon: const Icon(Icons.bolt),
                       label: const Text('SlateLink • Performance')),
-                if (host.isNotEmpty && id.isNotEmpty)
+                if (id.isNotEmpty)
                   TextButton(
                       onPressed: () => run(() => open(pc, 'auto')),
                       child: const Text('Auto')),

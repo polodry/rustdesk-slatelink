@@ -40,7 +40,10 @@ class SlateHandoff {
       return;
     }
     try {
-      final prefs = await read();
+      final prefs = {...await read()};
+      if ((prefs['pc_name'] ?? '').toString().trim().isEmpty) {
+        prefs['pc_name'] = hostname;
+      }
       if (_closed || !context.mounted || !authorized()) return;
       if (!usePerformance(prefs, id) ||
           hostname.isEmpty ||

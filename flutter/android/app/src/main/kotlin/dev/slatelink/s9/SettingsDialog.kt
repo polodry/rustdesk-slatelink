@@ -4,14 +4,11 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,8 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 /**
- * Dark-glass tablet settings sheet: grouped cards, segmented transport/display pickers,
- * chip-based PC picker, and clear primary/destructive actions.
+ * Dark-glass tablet settings sheet: grouped cards, a display picker, and clear primary/destructive actions.
  */
 internal object SettingsDialog {
     private val PC_MODE_ITEMS = listOf(
@@ -38,7 +34,6 @@ internal object SettingsDialog {
         initial: Settings,
         currentSettings: () -> Settings,
         status: SlateLinkSession.Status,
-        discoveredPcs: List<String>,
         onApply: (Settings) -> Unit,
         onStopPcAndExit: () -> Unit,
         onDismiss: () -> Unit,
@@ -48,20 +43,7 @@ internal object SettingsDialog {
             setCanceledOnTouchOutside(true)
         }
 
-        // Mutable working state for segmented / chip pickers
-        var transportIdx = when {
-            initial.useUsb -> 0
-            initial.directMode -> 2
-            else -> 1
-        }
         var selectedPcMode = initial.pcMode
-        var selectedPcName = initial.pcName
-
-        val pcChoices = buildList {
-            add("")
-            addAll(discoveredPcs)
-            if (initial.pcName.isNotEmpty() && initial.pcName !in this) add(initial.pcName)
-        }
 
         // ---- root card
         val card = LinearLayout(ctx).apply {
@@ -246,104 +228,13 @@ internal object SettingsDialog {
 
         // ============================================================ 1. Connection
         body.addView(sectionHeader("Connection", first = true))
-        val connCard = sectionCard()
-
-        val wifiExtra = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 6f))
-        }
-        val transportHint = TextView(ctx).apply {
-            textSize = 12f
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(UiTheme.dp(ctx, 4f), UiTheme.dp(ctx, 8f), UiTheme.dp(ctx, 4f), UiTheme.dp(ctx, 4f))
-        }
-        fun updateTransportUi() {
-            transportHint.text = when (transportIdx) {
-                0 -> "Lowest latency over USB-C cable (ADB reverse tunnel)."
-                2 -> "Tablet hosts a direct 5 GHz Wi-Fi link; laptop joins automatically."
-                else -> "Streams over your LAN Wi-Fi; PCs on the network are found automatically."
-            }
-            wifiExtra.visibility = if (transportIdx == 0) View.GONE else View.VISIBLE
-        }
-
-        connCard.addView(
-            segmentedControl(listOf("USB-C", "Wi-Fi", "Direct Wi-Fi"), transportIdx) { idx ->
-                transportIdx = idx
-                updateTransportUi()
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        connCard.addView(transportHint)
-
-        // PC chips (only shown in Wi-Fi / Direct modes)
-        wifiExtra.addView(UiTheme.divider(ctx))
-        wifiExtra.addView(TextView(ctx).apply {
-            text = "Target PC"
-            textSize = 12.5f
-            typeface = UiTheme.FONT_MEDIUM
-            setTextColor(UiTheme.TEXT_SECONDARY)
-            setPadding(UiTheme.dp(ctx, 4f), UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 6f))
-        })
-        val chipButtons = ArrayList<TextView>(pcChoices.size)
-        fun paintPcChips() {
-            chipButtons.forEachIndexed { i, chip ->
-                val on = pcChoices[i] == selectedPcName
-                chip.background = UiTheme.rippleBox(
-                    ctx,
-                    fill = if (on) UiTheme.ACCENT_SOFT else UiTheme.SURFACE_INPUT,
-                    radiusDp = 999f,
-                    strokeColor = if (on) UiTheme.ACCENT else UiTheme.BORDER_SUBTLE,
-                )
-                chip.setTextColor(if (on) UiTheme.TEXT_PRIMARY else UiTheme.TEXT_SECONDARY)
-            }
-        }
-        val chipRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        pcChoices.forEachIndexed { idx, name ->
-            val chip = TextView(ctx).apply {
-                text = if (name.isEmpty()) "Automatic" else name
-                textSize = 13f
-                typeface = UiTheme.FONT_MEDIUM
-                setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 7f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 7f))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    selectedPcName = pcChoices[idx]
-                    paintPcChips()
-                }
-            }
-            chipButtons += chip
-            chipRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = UiTheme.dp(ctx, 8f)
+        body.addView(sectionCard().apply {
+            addView(TextView(ctx).apply {
+                text = "${initial.pcName} · ${if (initial.useUsb) "USB" else "Wi-Fi"}\nReturn to Devices & streams to change PCs or connections."
+                textSize = 14f
+                setTextColor(UiTheme.TEXT_SECONDARY)
             })
-        }
-        paintPcChips()
-        wifiExtra.addView(HorizontalScrollView(ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(chipRow)
         })
-
-        val ipInput = EditText(ctx).apply {
-            hint = "Fallback IP (auto-discovered by default)"
-            setText(initial.hostIp)
-            textSize = 14f
-            setTextColor(UiTheme.TEXT_PRIMARY)
-            setHintTextColor(UiTheme.TEXT_MUTED)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            isSingleLine = true
-            background = UiTheme.roundedBox(ctx, UiTheme.SURFACE_INPUT, 10f, UiTheme.BORDER_SUBTLE, 1f)
-            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 10f))
-        }
-        wifiExtra.addView(
-            ipInput,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiTheme.dp(ctx, 10f)
-            }
-        )
-        connCard.addView(wifiExtra)
-        updateTransportUi()
-        body.addView(connCard)
 
         // ============================================================ 2. Display & Performance
         body.addView(sectionHeader("Display & Performance"))
@@ -517,12 +408,8 @@ internal object SettingsDialog {
                 padVDp = 10f,
                 textSp = 14f,
             ) {
-                val typed = ipInput.text.toString().trim()
                 val current = currentSettings()
                 val updated = current.copy(
-                    useUsb = transportIdx == 0,
-                    directMode = transportIdx == 2,
-                    hostIp = if (typed.isNotEmpty() && typed != initial.hostIp) typed else current.hostIp,
                     aspectFit = aspectRow.toggle.isChecked,
                     touchEnabled = touchRow.toggle.isChecked,
                     touchpadMode = touchpadRow.toggle.isChecked,
@@ -536,7 +423,6 @@ internal object SettingsDialog {
                     gamepad = gamepadRow.toggle.isChecked,
                     blockGestures = gesturesRow.toggle.isChecked,
                     gameMode = gameRow.toggle.isChecked,
-                    pcName = selectedPcName,
                     pcMode = selectedPcMode,
                 )
                 dialog.dismiss()

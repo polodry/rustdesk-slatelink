@@ -875,7 +875,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
             initial = settings,
             currentSettings = { settings },
             status = lastStatus,
-            discoveredPcs = session.discoveredPcs(),
             onApply = { new -> applySettings(new) },
             onStopPcAndExit = {
                 session.stopPcAndClose()

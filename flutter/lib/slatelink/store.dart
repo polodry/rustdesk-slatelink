@@ -91,6 +91,7 @@ bool usePerformance(Config values, String id) {
   final linked = (values['rustdesk_id'] as String? ?? '').replaceAll(' ', '');
   return linked.isNotEmpty &&
       linked == id.replaceAll(' ', '') &&
-      ['auto', 'performance'].contains(values['engine']) &&
-      (values['pc_name'] as String? ?? '').trim().isNotEmpty;
+      (values['engine'] == 'auto' ||
+          (values['engine'] == 'performance' &&
+              (values['pc_name'] as String? ?? '').trim().isNotEmpty));
 }

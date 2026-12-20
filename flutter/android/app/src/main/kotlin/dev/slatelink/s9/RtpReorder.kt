@@ -27,12 +27,23 @@ class RtpReorder(
     private var heldSinceNs = 0L
     private var lastNackNs = 0L
     private var lastSeq = -1
+    private var source: Int? = null
 
     /** Duplicate / too-late packets dropped since the last read (the caller resets it). */
     var duplicates = 0
 
     fun push(buf: ByteArray, len: Int) {
         if (len < 4) return
+        // A restarted sender may reuse a sequence in the late-packet window.
+        if (len >= 12) {
+            var id = 0
+            for (i in 8..11) id = (id shl 8) or (buf[i].toInt() and 255)
+            if (source != id) {
+                clearHeld()
+                lastSeq = -1
+                source = id
+            }
+        }
         val seq = seqOf(buf)
         if (lastSeq < 0) {
             forward(buf, len, seq)

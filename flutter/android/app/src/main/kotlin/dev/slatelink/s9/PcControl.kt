@@ -172,7 +172,7 @@ class PcControl(
                     while (running.get()) {
                         // A better address appeared (e.g. the direct link came up): move there.
                         if (!useUsbTunnel && target(ip) != ip) {
-                            Log.i(TAG, "PC now reachable at ${target(ip)}; moving the control link")
+                            Log.i(TAG, "Moving the control link to the verified address")
                             break
                         }
                         val mode = commands.poll(2, TimeUnit.SECONDS)

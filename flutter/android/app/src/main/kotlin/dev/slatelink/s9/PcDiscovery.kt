@@ -58,7 +58,7 @@ class PcDiscovery(context: Context) {
         val now = SystemClock.uptimeMillis()
         // A chosen PC: only its addresses count (another PC on the network is never used).
         val fresh = seen.filterValues { now - it < 5_000 }.keys
-            .filter { pcName.isEmpty() || names[it] == pcName }.toSet()
+            .filter { pcName.isEmpty() || names[it].equals(pcName, ignoreCase = true) }.toSet()
         val direct = fresh.filter { it.startsWith(DIRECT_PREFIX) }
         val normal = fresh - direct.toSet()
         val wanted = if (preferDirect) direct.ifEmpty { normal } else normal.ifEmpty { direct }

@@ -53,6 +53,30 @@ void main() {
     expect(requests[1], {'cmd': 'pair', 'id': '1'});
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets(
+      'Auto uses the authenticated hostname and rejects a conflicting profile',
+      (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final prepared = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
+      prepared.add('${call.method} ${call.arguments["pc_name"]}');
+      return 'unpaired';
+    });
+    addTearDown(
+        () => messenger.setMockMethodCallHandler(SlateStore.channel, null));
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    for (final name in ['other', '']) {
+      final handoff = SlateHandoff(
+          tester.element(find.byType(Scaffold)), '123', 'laptop', () => true,
+          read: () async =>
+              {'rustdesk_id': '123', 'engine': 'auto', 'pc_name': name})
+        ..start();
+      await tester.pump(const Duration(seconds: 1));
+      handoff.stop();
+    }
+    expect(prepared, ['prepare laptop']);
+  });
   testWidgets('consent, lock, stable readiness and revocation', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final calls = <String>[];
@@ -89,12 +113,14 @@ void main() {
     expect(calls.last, 'stop');
     expect(calls.length, 5);
   });
-  test('only explicitly linked IDs and named Wi-Fi PCs use performance', () {
+  test('only Auto may resolve an unnamed PC from a matching RustDesk ID', () {
     final cfg = <String, dynamic>{
       'rustdesk_id': '123 456',
       'engine': 'auto',
       'use_usb': false
     };
+    expect(usePerformance(cfg, '123456'), isTrue);
+    cfg['engine'] = 'performance';
     expect(usePerformance(cfg, '123456'), isFalse);
     cfg['pc_name'] = 'laptop';
     expect(usePerformance(cfg, '123456'), isTrue);

@@ -75,6 +75,7 @@ from slatelink_common import (  # noqa: E402
     adb_binary,
     build_host_args,
     host_binary,
+    is_hyprland,
     load_config,
     remove_leftover_monitor,
     running_host_pids,
@@ -102,7 +103,7 @@ def apply_tablet_request(cfg: dict, transport: str, mode: str | None, peer: str,
         cfg["mode"] = MODE_ALIASES[mode]
     # The tablet asks for its screen's rate (120 Hz). Hyprland keeps the PC panel's rate: its
     # headless output is created at that rate, and this laptop's Intel GPU can't hold 120.
-    if fps and "hyprland" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+    if fps and not is_hyprland() and "hyprland" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
         cfg["fps"] = fps
     cfg["game_lowres"] = bool(lowres)  # game mode: stream scaled to 1280x800
     return cfg
@@ -163,6 +164,12 @@ def valid_wpa_psk(psk: str) -> bool:
 
 
 # ------------------------------------------------------------------------------------ direct link
+
+def direct_credentials(line: str) -> tuple[str, str]:
+    # The tablet sends psk last. Spaces and "=" may be part of its value.
+    match = re.fullmatch(r"DIRECT ssid=(\S+) psk=(.*)", line, re.IGNORECASE)
+    return match.groups() if match else ("", "")
+
 
 class DirectLink:
     """Laptop side of the tablet-hosted Wi-Fi Direct network. Joins/leaves are serialized and
@@ -1193,14 +1200,23 @@ class Agent:
         except (OSError, subprocess.SubprocessError):
             return
         serials = {ln.split()[0] for ln in out.splitlines()[1:] if ln.strip().endswith("\tdevice")}
-        ready = serials & self.adb_serials
-        for serial in serials - self.adb_serials:
-            ok = self._ensure_reverse(serial, [CONTROL_PORT])
-            if self.running() and self.transport == "usb":
-                # Re-plugged during a USB session: the stream tunnels went with the cable.
-                ok = self._ensure_reverse(serial, [VIDEO_PORT, INPUT_PORT, AUDIO_PORT, MIC_PORT]) and ok
-            if ok:
-                log(f"USB control tunnel ready on {serial}")
+        ready = set()
+        ports = [CONTROL_PORT]
+        if self.running() and self.transport == "usb":
+            ports.extend([VIDEO_PORT, INPUT_PORT, AUDIO_PORT, MIC_PORT])
+        for serial in serials:
+            missing = ports
+            if serial in self.adb_serials:
+                try:
+                    result = self._adb("-s", serial, "reverse", "--list")
+                except (OSError, subprocess.SubprocessError):
+                    ready.add(serial)
+                    continue
+                entries = {tuple(row.split()[-2:]) for row in result.stdout.splitlines()}
+                missing = [p for p in ports if (f"tcp:{p}", f"tcp:{p}") not in entries]
+            if not missing or self._ensure_reverse(serial, missing):
+                if missing:
+                    log(f"Restored {len(missing)} tunnel(s) on {serial}")
                 ready.add(serial)
             # else: not remembered, so the next poll tries again (the tablet was still settling)
         self.adb_serials = ready
@@ -1417,7 +1433,7 @@ class Handler(socketserver.StreamRequestHandler):
                     AGENT.stop(f"STOP from {opts.get('source', peer)}", by_user=True)
                     self.reply("OK stopped")
                 elif verb == "DIRECT":
-                    self.reply(AGENT.direct.join(opts.get("ssid", ""), opts.get("psk", "")))
+                    self.reply(AGENT.direct.join(*direct_credentials(raw.decode("utf-8", "replace").rstrip("\r\n"))))
                 elif verb == "UNDIRECT":
                     AGENT.direct.leave()
                     self.reply("OK")
