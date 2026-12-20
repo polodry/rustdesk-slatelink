@@ -145,7 +145,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
             setOnTouchListener { v, ev -> routeMotion(v, ev) }
             setOnHoverListener { v, ev -> routeMotion(v, ev) }
             setOnGenericMotionListener { _, ev ->
-                if (isPointerDevice(ev)) routeUncapturedMouse() else false
+                if (isPointerDevice(ev)) routeUncapturedMouse(ev) else false
             }
             setOnCapturedPointerListener { _, ev ->
                 if (forwardKbdMouse) inputForwarder.onMouse(ev) else false
@@ -383,7 +383,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
             Log.i("SlateLinkGestures", "Input stolen by Android: ${if (hasStylus(ev)) "pen" else "touch"} " +
                 "x=${ev.x.toInt()} y=${ev.y.toInt()} pointers=${ev.pointerCount}")
         }
-        if (isPointerDevice(ev)) return routeUncapturedMouse()
+        if (isPointerDevice(ev)) return routeUncapturedMouse(ev)
         if (hasStylus(ev)) {
             if (!touchesSuppressedForPen) {
                 inputForwarder.cancelTouches() // palm that landed just before the pen
@@ -413,17 +413,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
     private fun isPointerDevice(ev: MotionEvent): Boolean =
         ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)
 
-    /**
-     * A mouse/touchpad event that arrived WITHOUT pointer capture. Never forward it: Android is
-     * drawing its own pointer for it, so forwarding would move two cursors at once (the flicker).
-     * Instead grab the mouse right away; from then on events arrive via the captured listener
-     * and Android hides its pointer. With capture switched off (Ctrl+Alt+Shift+Z) the mouse
-     * simply works on the tablet itself.
-     */
-    private fun routeUncapturedMouse(): Boolean {
+    // Android can deny capture or deliver the first press before capture settles.
+    // Keep forwarding those events through the absolute-to-relative path.
+    private fun routeUncapturedMouse(ev: MotionEvent): Boolean {
         if (!forwardKbdMouse || !mouseCaptureWanted) return false
+        if (!hasWindowFocus()) return false
         requestCaptureNow()
-        return true
+        if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            inputForwarder.releaseMouseButtons()
+            return true
+        }
+        return inputForwarder.onMouse(ev)
     }
 
     private var lastCaptureRequestMs = 0L

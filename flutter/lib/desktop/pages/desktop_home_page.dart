@@ -111,6 +111,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         },
       ),
     ];
+    if (!isWeb && isLinux && !isOutgoingOnly &&
+        DesktopSettingPage.tabKeys.contains(SettingsTabKey.slateLink)) {
+      children.add(TextButton.icon(
+        onPressed: () => DesktopSettingPage.switch2page(SettingsTabKey.slateLink),
+        icon: const Icon(Icons.devices, size: 18),
+        label: const Text('SlateLink settings'),
+      ));
+    }
     if (isIncomingOnly) {
       children.addAll([
         Divider(),
@@ -135,14 +143,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           children: [
             Column(
               children: [
-                SingleChildScrollView(
+                Flexible(child: SingleChildScrollView(
                   controller: _leftPaneScrollController,
                   child: Column(
                     key: _childKey,
                     children: children,
                   ),
-                ),
-                Expanded(child: Container())
+                )),
               ],
             ),
             if (isOutgoingOnly)

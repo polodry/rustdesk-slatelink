@@ -31,6 +31,7 @@ pub struct Injector {
     push_acc: (f64, f64),
     gnome: bool,
     at_corner: bool,
+    corner_pressed: bool,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u16>,
     /// This device's monitors (own coordinates): the absolute range spans their bounding box.
@@ -101,6 +102,7 @@ impl Injector {
             gnome: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
                 .split(':').any(|d| d.eq_ignore_ascii_case("gnome")),
             at_corner: false,
+            corner_pressed: false,
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             space: Rect::new(0.0, 0.0, 1920.0, 1080.0),
@@ -130,6 +132,7 @@ impl Injector {
             return Ok(());
         }
         self.at_corner = corner;
+        self.corner_pressed = false;
         let (x, y) = if corner { (x + 4.0, y + 4.0) } else { (x, y) };
         // Pixel centres: x in [s.x, s.right()) -> [0, ABS_MAX].
         let ax = (((x - s.x) / s.w) * ABS_MAX as f64).round().clamp(0.0, ABS_MAX as f64) as i32;
@@ -138,12 +141,23 @@ impl Injector {
             InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_X.0, ax),
             InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_Y.0, ay),
         ])?;
-        if corner { self.push(-8.0, -8.0)?; }
+        if corner { self.emit_relative(-8.0, -8.0)?; }
         Ok(())
     }
 
     /// Relative push past the current edge (logical px; fractions carry over).
     pub fn push(&mut self, dx: f64, dy: f64) -> Result<()> {
+        // Absolute positioning consumes most of the motion needed for Mutter's
+        // pressure barrier. Restore it once, only on real outward pressure.
+        if self.at_corner && !self.corner_pressed && self.buttons.is_empty()
+            && dx <= 0.0 && dy <= 0.0 && dx + dy <= -1.0 {
+            self.corner_pressed = true;
+            return self.emit_relative(-130.0, -130.0);
+        }
+        self.emit_relative(dx, dy)
+    }
+
+    fn emit_relative(&mut self, dx: f64, dy: f64) -> Result<()> {
         self.push_acc.0 += dx;
         self.push_acc.1 += dy;
         let (ix, iy) = (self.push_acc.0.trunc() as i32, self.push_acc.1.trunc() as i32);

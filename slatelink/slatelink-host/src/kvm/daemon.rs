@@ -1284,6 +1284,10 @@ impl Daemon {
             return;
         };
         let home = self.inside_local(pos);
+        if tablet_pointer_active() {
+            self.release_capture(Some(home), activation).await;
+            return;
+        }
         // Which edge: by id (only from the current barrier set), else the nearest one.
         let seg = match barrier {
             Some(b) if b >> 8 != self.barrier_gen => None, // a barrier that no longer exists
@@ -1472,6 +1476,9 @@ impl Daemon {
     // ------------------------------------------------------------------ timers
 
     async fn on_fast_tick(&mut self) {
+        if matches!(self.mode, Mode::Controlling { .. }) && tablet_pointer_active() {
+            self.take_back(None).await;
+        }
         // Controlling: the held-state snapshot (fixes any lost key/button release).
         if let Mode::Controlling { peer, .. } = &self.mode {
             let peer = peer.clone();
@@ -1871,4 +1878,13 @@ fn notify(title: &str, body: &str) {
             let _ = child.wait();
         });
     }
+}
+
+/// Allow an in-flight swipe to settle without permanently disabling mouse sharing.
+fn tablet_pointer_active() -> bool {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return false };
+    std::fs::metadata(PathBuf::from(dir).join("slatelink-tablet-pointer"))
+        .and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_millis(450))
 }

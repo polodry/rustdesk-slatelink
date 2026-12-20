@@ -6,7 +6,11 @@ import 'devices.dart';
 
 class SlateSettings extends StatefulWidget {
   const SlateSettings(
-      {super.key, this.read = SlateStore.read, this.kvm = SlateStore.kvm});
+      {super.key,
+      this.read = SlateStore.read,
+      this.kvm = SlateStore.kvm,
+      this.onDevices});
+  final VoidCallback? onDevices;
   final Future<Config> Function() read;
   final Future<Config> Function(Config) kvm;
   static bool _running = false;
@@ -273,11 +277,20 @@ class _SlateSettingsState extends State<SlateSettings> {
       ];
   List<Widget> android() => [
         group('Connection', Icons.bolt, [
-          const ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text('Devices & streams'),
-              subtitle: Text(
-                  'Choose a PC, pair over USB or switch stream types on the Connection page. These settings apply to SlateLink sessions.')),
+          FilledButton.icon(
+            icon: const Icon(Icons.devices),
+            label: const Text('Devices & streams'),
+            onPressed: saving
+                ? null
+                : () async {
+                    if (changes.isNotEmpty) await save();
+                    if (mounted && changes.isEmpty) widget.onDevices?.call();
+                  },
+          ),
+          const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                  'Choose RustDesk for compatibility or SlateLink for a paired PC. Auto signs in with RustDesk first.')),
           toggle('direct_mode', 'Wi-Fi Direct', false),
         ]),
         group('Display & audio', Icons.tablet, [
@@ -293,6 +306,19 @@ class _SlateSettingsState extends State<SlateSettings> {
           toggle('mic_enabled', 'Send microphone', false),
         ]),
         group('Input & sharing', Icons.touch_app, [
+          OutlinedButton.icon(
+              icon: const Icon(Icons.touch_app),
+              label: const Text('Restore touch, keyboard and mouse'),
+              onPressed: () async {
+                for (final key in [
+                  'touch_enabled',
+                  'touchpad_mode',
+                  'forward_input'
+                ]) {
+                  edit(key, true);
+                }
+                await save();
+              }),
           toggle('forward_input', 'Forward keyboard and mouse'),
           toggle('touch_enabled', 'Touch'),
           toggle('touchpad_mode',

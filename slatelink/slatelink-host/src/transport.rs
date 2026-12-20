@@ -207,6 +207,25 @@ struct InputSink {
 static INPUT_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static LAST_INPUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+// The portal cannot distinguish the tablet pointer from a local mouse. Publish
+// motion before injection so the KVM edge handler can keep that gesture local.
+// Only touch the per-user runtime directory, at most ten times per second.
+fn note_tablet_pointer() {
+    static MARK: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = LAST_INPUT_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 100 { return; }
+    LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+    if let Some(file) = MARK.get_or_init(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        std::fs::OpenOptions::new().write(true).create(true).truncate(false)
+            .open(dir.join("slatelink-tablet-pointer")).ok()
+    }) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
 pub fn note_input() {
     let epoch = INPUT_EPOCH.get_or_init(Instant::now);
     LAST_INPUT_MS.store(epoch.elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
@@ -339,6 +358,9 @@ impl InputSink {
         };
         if user_input {
             note_input();
+            if matches!(msg, InputMessage::Touch(_) | InputMessage::Mouse(_) | InputMessage::Pen(_)) {
+                note_tablet_pointer();
+            }
         }
         if self.total == 0 {
             info!(kind = %(msg.kind() as char), "Receiving input from Galaxy Tab S9");

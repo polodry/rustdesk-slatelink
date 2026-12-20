@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter_hbb/slatelink/settings.dart';
+import 'package:flutter_hbb/slatelink/profiles.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -774,7 +775,13 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               onPressed: (context) => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => Scaffold(
                   appBar: AppBar(title: const Text('SlateLink')),
-                  body: const SlateSettings(),
+                  body: SlateSettings(onDevices: () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => StreamDevices(connect: (id) {
+                        if (context.mounted) connect(context, id);
+                      }),
+                    ));
+                  }),
                 )),
               ),
             ),

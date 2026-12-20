@@ -424,6 +424,7 @@ class InputForwarder(
     }
 
     fun releaseMouseButtons() = synchronized(lock) {
+        lastAbsX = Float.NaN; lastAbsY = Float.NaN
         accX = 0f; accY = 0f; accWheelV = 0f; accWheelH = 0f
         if (buttons != 0) flushMouseLocked(0)
     }
