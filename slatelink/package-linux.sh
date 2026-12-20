@@ -20,7 +20,7 @@ cp -a "$src/usr/lib/rustdesk/." "$app/lib/"
 cp "$src/usr/share/icons/hicolor/256x256/apps/rustdesk.png" "$app/"
 cp -a slatelink/services "$app/"
 cp LICENCE "$app/"
-cp slatelink/install.sh "$bundle/"
+cp slatelink/install.sh slatelink/install-system-ui.sh "$bundle/"
 cp "$host"/slatelink-{host,kvm} "$app/"
 cp slatelink/slatelink-panel/slatelink_*.py "$app/"
 chmod +x "$app"/slatelink_{gui,agent}.py

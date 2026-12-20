@@ -82,15 +82,13 @@ void main() {
         'pc_name': 'desk',
         'use_usb': scenario == 'USB'
       }, () => live);
-      expect(result == 'paired', scenario == 'success');
-      expect(calls.contains('commitRustDesk'), scenario == 'success');
+      expect(result == 'paired', ['success', 'relay'].contains(scenario));
+      expect(calls.contains('commitRustDesk'),
+          ['success', 'relay'].contains(scenario));
       expect(api.closed, scenario != 'USB');
       expect(api.reused, scenario != 'USB');
-      expect(
-          api.downloads,
-          ['wrong host', 'relay', 'insecure', 'USB'].contains(scenario)
-              ? 0
-              : 1);
+      expect(api.downloads,
+          ['wrong host', 'insecure', 'USB'].contains(scenario) ? 0 : 1);
       if (api.downloads > 0) {
         expect(api.path, '/home/person/.config/slatelink/rustlink-invite');
       }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/profiles.dart';
 import 'package:flutter_hbb/slatelink/store.dart';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
@@ -355,17 +354,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
       w,
-      if (!isWeb && isAndroid && !bind.isDisableSettings())
-        TextButton.icon(
-          onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => StreamDevices(
-              initialId: _idController.id,
-              connect: (id) { if (mounted) connect(context, id); },
-            ),
-          )),
-          icon: const Icon(Icons.devices),
-          label: const Text('Devices & streams'),
-        ),
     ]);
     return Align(
         alignment: Alignment.topCenter,

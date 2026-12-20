@@ -47,7 +47,9 @@ class RustDeskEnrollment {
           final e = jsonDecode(event) as Map;
           switch (e['name']) {
             case 'connection_ready':
-              if (secure || e['secure'] != 'true' || e['direct'] != 'true') {
+              // RustDesk can select a relay even on the same Wi-Fi. The
+              // invitation still requires a signed local agent challenge.
+              if (secure || e['secure'] != 'true') {
                 return finish(false);
               }
               secure = true;

@@ -158,13 +158,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         final peer = model.pi;
         bool authorized() => mounted && identical(peer, model.pi) &&
             peer.isSet.value && peer.platform == kPeerPlatformLinux &&
-            model.secure == true && model.direct == true && model.keyboard &&
+            model.secure == true && model.keyboard &&
             model.slateAllowed && inputModel.keyboardInputAllowed;
         _handoff?.stop();
         _handoff = SlateHandoff(context, peerId, peer.hostname, authorized,
             enrollment: RustDeskEnrollment(PairingTransfer(gFFI.sessionId), peer.username),
             read: () async => requested)..start();
         model.stopSlateLink = _handoff!.stop;
+        // A Wayland peer may require consent before any keyboard-assisted
+        // handoff. Surface the existing prompt even if the user never taps IME.
+        final handoff = _handoff;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _handoff != handoff || !identical(peer, model.pi) ||
+              model.secure != true || !model.slateAllowed ||
+              !_shouldGateKeyboardForWayland() || inputModel.keyboardInputAllowed) return;
+          showWaylandKeyboardInputWarningDialog(
+            id: widget.id,
+            connectionId: sessionId.toString(),
+            ffi: gFFI,
+            onEnable: () async {},
+          );
+        });
       }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));

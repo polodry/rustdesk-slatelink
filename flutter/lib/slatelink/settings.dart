@@ -279,7 +279,7 @@ class _SlateSettingsState extends State<SlateSettings> {
         group('Connection', Icons.bolt, [
           FilledButton.icon(
             icon: const Icon(Icons.devices),
-            label: const Text('Devices & streams'),
+            label: const Text('USB pairing & saved addresses'),
             onPressed: saving
                 ? null
                 : () async {
@@ -290,7 +290,7 @@ class _SlateSettingsState extends State<SlateSettings> {
           const Padding(
               padding: EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                  'Choose RustDesk for compatibility or SlateLink for a paired PC. Auto signs in with RustDesk first.')),
+                  'Choose RustDesk or SlateLink on the home screen. USB pairing is optional.')),
           toggle('direct_mode', 'Wi-Fi Direct', false),
         ]),
         group('Display & audio', Icons.tablet, [

@@ -15,7 +15,11 @@ if [[ -L "$base/current" ]]; then
 fi
 ln -s "$stage/app" "$stage/current"
 mv -Tf "$stage/current" "$base/current"
-ln -sfn "$base/current/rustdesk" "$prefix/bin/rustdesk-slatelink"
+launcher="$base/current/rustdesk"
+if [[ -x /usr/local/share/rustlink/current/rustdesk && -f /etc/systemd/system/rustdesk.service.d/50-rustlink.conf ]]; then
+    launcher=/usr/local/share/rustlink/current/rustdesk
+fi
+ln -sfn "$launcher" "$prefix/bin/rustdesk-slatelink"
 cat > "$prefix/share/applications/rustdesk-slatelink.desktop" <<DESKTOP
 [Desktop Entry]
 Name=RustLink (RustDesk + SlateLink)
