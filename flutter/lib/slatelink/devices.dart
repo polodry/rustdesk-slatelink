@@ -148,8 +148,10 @@ class _SlateDevicesState extends State<SlateDevices> {
                         const Divider(),
                         Text('Pair another computer',
                             style: Theme.of(context).textTheme.titleSmall),
+                        const SizedBox(height: 8),
                         const Text(
                             'For shared mouse, keyboard and clipboard. Use the Connection page for RustDesk sessions.'),
+                        const SizedBox(height: 12),
                         if (incoming != null)
                           SelectableText(
                               "Enter ${incoming['code']} on ${incoming['name']}",
@@ -199,7 +201,7 @@ class _SlateDevicesState extends State<SlateDevices> {
                           onPressed: () async {
                             try {
                               await Process.start(
-                                  '${Platform.environment['HOME']}/.local/bin/slatelink-gui',
+                                  '${Platform.environment['HOME']}/.local/opt/rustdesk-slatelink/current/slatelink-gui',
                                   [],
                                   mode: ProcessStartMode.detached);
                             } catch (e) {

@@ -102,7 +102,7 @@ class _SlateSettingsState extends State<SlateSettings> {
                   child: Text(title,
                       style: Theme.of(context).textTheme.titleMedium))
             ]),
-            const SizedBox(height: 8),
+            const SizedBox(height: 16),
             ...children
           ])));
   Widget toggle(String key, String label, [bool initial = true]) =>
@@ -111,43 +111,66 @@ class _SlateSettingsState extends State<SlateSettings> {
           title: Text(label),
           value: data[key] ?? initial,
           onChanged: (v) => edit(key, v));
+  static const controlDecoration = InputDecoration(
+    isDense: true,
+    border: OutlineInputBorder(),
+    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+  );
+  Widget labeled(String label, Widget control) => Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(label, style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 6),
+          Semantics(label: label, child: control),
+        ]),
+      );
+
   Widget choice(String key, String label, Map<dynamic, String> options) {
     final v = data[key] ?? options.keys.first;
-    return DropdownButtonFormField<dynamic>(
-        isExpanded: true,
-        value: options.containsKey(v) ? v : options.keys.first,
-        decoration: InputDecoration(labelText: label),
-        items: options.entries
-            .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-            .toList(),
-        onChanged: (v) => edit(key, v));
+    return labeled(
+        label,
+        DropdownButtonFormField<dynamic>(
+            isExpanded: true,
+            value: options.containsKey(v) ? v : options.keys.first,
+            decoration: controlDecoration,
+            items: options.entries
+                .map((e) => DropdownMenuItem(
+                    value: e.key,
+                    child: Text(e.value,
+                        maxLines: 1, overflow: TextOverflow.ellipsis)))
+                .toList(),
+            onChanged: (v) => edit(key, v)));
   }
 
-  Widget field(String key, String label, [String initial = '']) =>
+  Widget field(String key, String label, [String initial = '']) => labeled(
+      label,
       TextFormField(
           key: ValueKey(key),
           initialValue: data[key] ?? initial,
-          decoration: InputDecoration(labelText: label),
-          onChanged: (v) => edit(key, v.trim()));
+          decoration: controlDecoration,
+          onChanged: (v) => edit(key, v.trim())));
   Widget number(String key, String label, num initial, num min, num max) {
     num? parse(String s) =>
         initial is int ? int.tryParse(s) : double.tryParse(s);
-    return TextFormField(
-        key: ValueKey(key),
-        initialValue: (data[key] ?? initial).toString(),
-        keyboardType:
-            TextInputType.numberWithOptions(decimal: initial is double),
-        decoration: InputDecoration(labelText: label),
-        validator: (s) {
-          final v = parse(s ?? '');
-          return v != null && v.isFinite && v >= min && v <= max
-              ? null
-              : 'Enter $min – $max';
-        },
-        onChanged: (s) {
-          final v = parse(s);
-          if (v != null) edit(key, v);
-        });
+    return labeled(
+        label,
+        TextFormField(
+            key: ValueKey(key),
+            initialValue: (data[key] ?? initial).toString(),
+            keyboardType:
+                TextInputType.numberWithOptions(decimal: initial is double),
+            decoration: controlDecoration,
+            validator: (s) {
+              final v = parse(s ?? '');
+              return v != null && v.isFinite && v >= min && v <= max
+                  ? null
+                  : 'Enter $min – $max';
+            },
+            onChanged: (s) {
+              final v = parse(s);
+              if (v != null) edit(key, v);
+            }));
   }
 
   List<Widget> desktop() => [
@@ -164,9 +187,12 @@ class _SlateSettingsState extends State<SlateSettings> {
             'below': 'Below',
             'auto': 'Automatic'
           }),
-          field('source_mon', 'Source monitor • blank for main'),
+          field('source_mon', 'Source monitor (blank for primary)'),
           number('scale', 'Virtual display scale', 1.0, 0.5, 3),
-          Wrap(spacing: 6, children: [
+          Text('Resolution presets',
+              style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 4),
+          Wrap(spacing: 8, runSpacing: 4, children: [
             for (final preset in const [
               (2560, 1600),
               (1920, 1200),
@@ -184,6 +210,7 @@ class _SlateSettingsState extends State<SlateSettings> {
                     setState(() => resolutionRevision++);
                   }),
           ]),
+          const SizedBox(height: 12),
           Row(key: ValueKey(resolutionRevision), children: [
             Expanded(child: number('width', 'Width', 2560, 640, 4096)),
             const SizedBox(width: 16),

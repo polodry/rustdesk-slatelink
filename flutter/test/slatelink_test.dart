@@ -142,6 +142,34 @@ void main() {
     expect(tester.getCenter(find.text('Left')).dx,
         lessThan(tester.getCenter(find.text('Right')).dx));
   });
+  testWidgets('compact desktop labels clear adjacent field borders',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(440, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(
+            visualDensity: VisualDensity.compact,
+            inputDecorationTheme: const InputDecorationTheme(
+                isDense: true, border: OutlineInputBorder())),
+        home: Scaffold(
+            body: SlateSettings(
+                read: () async => {'source_mon': 'HDMI-1'},
+                kvm: (_) async => {'devices': []}))));
+    await tester.pumpAndSettle();
+    final fields = find.byType(InputDecorator);
+    for (final (i, label) in [
+      'Tablet position',
+      'Source monitor (blank for primary)',
+      'Virtual display scale'
+    ].indexed) {
+      final rect = tester.getRect(find.text(label));
+      expect(rect.top - tester.getBottomLeft(fields.at(i)).dy,
+          greaterThanOrEqualTo(12));
+      expect(tester.getTopLeft(fields.at(i + 1)).dy - rect.bottom,
+          greaterThanOrEqualTo(4));
+    }
+  });
+
   testWidgets('Linux tab loads display and input controls', (tester) async {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
