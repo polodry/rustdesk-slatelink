@@ -19,6 +19,7 @@ const GST_STATE_CHANGE_FAILURE: c_int = 0;
 const GST_MESSAGE_EOS: c_uint = 1;
 const GST_MESSAGE_ERROR: c_uint = 2;
 const GST_PAD_PROBE_TYPE_BUFFER: c_uint = 16;
+const GST_PAD_PROBE_TYPE_BUFFER_LIST: c_uint = 32;
 
 /// Public, ABI-stable head of `GstMessage` (`GstMiniObject` + `type`), used to read the type
 /// of a popped message without the `GST_MESSAGE_TYPE` macro.
@@ -87,6 +88,9 @@ struct GstApi {
     mini_object_unref: GstMiniObjectUnrefFn,
     util_get_timestamp: GstUtilGetTimestampFn,
     probe_info_get_buffer: GstPadProbeInfoGetBufferFn,
+    probe_info_get_buffer_list: GstPadProbeInfoGetBufferFn,
+    buffer_list_length: unsafe extern "C" fn(*mut c_void) -> c_uint,
+    buffer_list_get: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
     buffer_peek_memory: GstBufferPeekMemoryFn,
     buffer_get_size: GstBufferGetSizeFn,
     buffer_extract: GstBufferExtractFn,
@@ -160,6 +164,9 @@ fn load_gst_api() -> Result<&'static GstApi> {
             mini_object_unref: load!(gst, b"gst_mini_object_unref\0"),
             util_get_timestamp: load!(gst, b"gst_util_get_timestamp\0"),
             probe_info_get_buffer: load!(gst, b"gst_pad_probe_info_get_buffer\0"),
+            probe_info_get_buffer_list: load!(gst, b"gst_pad_probe_info_get_buffer_list\0"),
+            buffer_list_length: load!(gst, b"gst_buffer_list_length\0"),
+            buffer_list_get: load!(gst, b"gst_buffer_list_get\0"),
             buffer_peek_memory: load!(gst, b"gst_buffer_peek_memory\0"),
             buffer_get_size: load!(gst, b"gst_buffer_get_size\0"),
             buffer_extract: load!(gst, b"gst_buffer_extract\0"),
@@ -378,6 +385,28 @@ unsafe extern "C" fn on_retransmit_buffer(
 ) -> c_int {
     let ctx = unsafe { &*(user_data as *const RetransmitProbeCtx) };
     let buf = unsafe { (ctx.api.probe_info_get_buffer)(info) };
+    unsafe { cache_packet(ctx, buf) };
+    GST_PAD_PROBE_OK
+}
+
+// rtph265pay sends fragmented NALs as lists. Each member is a separate UDP datagram.
+unsafe extern "C" fn on_retransmit_list(
+    _pad: *mut c_void,
+    info: *mut c_void,
+    user_data: *mut c_void,
+) -> c_int {
+    let ctx = unsafe { &*(user_data as *const RetransmitProbeCtx) };
+    let list = unsafe { (ctx.api.probe_info_get_buffer_list)(info) };
+    if !list.is_null() {
+        for i in 0..unsafe { (ctx.api.buffer_list_length)(list) } {
+            let buf = unsafe { (ctx.api.buffer_list_get)(list, i) };
+            unsafe { cache_packet(ctx, buf) };
+        }
+    }
+    GST_PAD_PROBE_OK
+}
+
+unsafe fn cache_packet(ctx: &RetransmitProbeCtx, buf: *mut c_void) {
     if !buf.is_null() {
         let size = unsafe { (ctx.api.buffer_get_size)(buf) };
         if (12..=2048).contains(&size) {
@@ -385,16 +414,12 @@ unsafe extern "C" fn on_retransmit_buffer(
             let got = unsafe {
                 (ctx.api.buffer_extract)(buf, 0, tmp.as_mut_ptr().cast(), size)
             };
-            if got == size
-                && (tmp[0] >> 6) & 0x03 == 2
-                && tmp.len() >= 4
-            {
+            if got == size && tmp[0] >> 6 == 2 {
                 let seq = u16::from_be_bytes([tmp[2], tmp[3]]);
                 ctx.retransmit.insert(seq, &tmp[..got]);
             }
         }
     }
-    GST_PAD_PROBE_OK
 }
 
 unsafe extern "C" fn destroy_retransmit_probe_ctx(user_data: *mut c_void) {
@@ -417,17 +442,18 @@ unsafe fn attach_retransmit_probe(
     if pad.is_null() {
         return;
     }
-    let ctx = Box::into_raw(Box::new(RetransmitProbeCtx { api, retransmit }));
-    unsafe {
-        (api.pad_add_probe)(
-            pad,
-            GST_PAD_PROBE_TYPE_BUFFER,
-            on_retransmit_buffer,
-            ctx.cast(),
-            Some(destroy_retransmit_probe_ctx),
-        );
-        (api.object_unref)(pad);
+    for (kind, callback) in [
+        (GST_PAD_PROBE_TYPE_BUFFER, on_retransmit_buffer as GstPadProbeCb),
+        (GST_PAD_PROBE_TYPE_BUFFER_LIST, on_retransmit_list as GstPadProbeCb),
+    ] {
+        let ctx = Box::new(RetransmitProbeCtx { api, retransmit: Arc::clone(&retransmit) });
+        unsafe {
+            (api.pad_add_probe)(
+                pad, kind, callback, Box::into_raw(ctx).cast(), Some(destroy_retransmit_probe_ctx),
+            );
+        }
     }
+    unsafe { (api.object_unref)(pad) };
 }
 
 unsafe fn attach_probe(
@@ -819,6 +845,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(cache.stats(), (1, 1, 0));
+        pipe.stop();
+    }
+
+    #[test]
+    #[ignore = "requires GStreamer x265enc and rtph265pay"]
+    fn fragmented_hevc_packets_can_be_recovered() {
+        use std::net::UdpSocket;
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let replay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        replay.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let cache = Arc::new(RtpRetransmit::new(replay.local_addr().unwrap()).unwrap());
+        let args = format!(
+            "videotestsrc num-buffers=1 pattern=snow ! video/x-raw,width=320,height=240 \
+             ! x265enc tune=zerolatency speed-preset=ultrafast ! rtph265pay mtu=1400 \
+             ! udpsink name=sl_udpsink host=127.0.0.1 port={} sync=false async=false",
+            rx.local_addr().unwrap().port()
+        ).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let pipe = InProcessPipeline::launch_with_retransmit(&args, Some(cache.clone())).unwrap();
+        let mut packet = [0; 2048];
+        let mut count = 0;
+        loop {
+            let n = rx.recv(&mut packet).unwrap();
+            if (packet[12] >> 1) & 63 == 49 {
+                let seq = u16::from_be_bytes([packet[2], packet[3]]);
+                cache.retransmit(seq, 1);
+                let mut copy = [0; 2048];
+                let len = replay.recv(&mut copy).expect("HEVC fragment missing from cache");
+                assert_eq!(&copy[..len], &packet[..n]);
+                count += 1;
+            }
+            if packet[1] & 128 != 0 { break; }
+        }
+        assert!(count > 1);
         pipe.stop();
     }
 }
