@@ -20,10 +20,19 @@ class RtpReorder(
     private val deliver: (buf: ByteArray, len: Int) -> Unit,
     private val onMissing: ((baseSeq: Int, bits: Long) -> Unit)? = null,
 ) {
+    init {
+        require(slots > 0) { "slots must be positive" }
+    }
+
     private val held = Array(slots) { ByteArray(MAX_PACKET) }
     private val heldLen = IntArray(slots)
     private val heldSeq = IntArray(slots) { -1 }
     private val heldAtNs = LongArray(slots)
+    // Direct-mapped index for held sequences: every held packet satisfies
+    // 1 <= (seq - lastSeq) <= MAX_DISTANCE (192) <= 256, so (seq and 0xFF) is collision-free.
+    private val seqToSlot = IntArray(SEQ_INDEX_SIZE) { -1 }
+    private val freeSlots = IntArray(slots) { it }
+    private var freeTop = slots
     private var heldCount = 0
     private var lastNackNs = 0L
     private var nackedUntilSeq = -1
@@ -38,21 +47,21 @@ class RtpReorder(
     var duplicates = 0
 
     fun push(buf: ByteArray, len: Int) {
-        if (len < 4) return
-        val now = nanoTime()
+        if (len < 4 || len > buf.size) return
         // A restarted sender may reuse a sequence in the late-packet window. Ignore brief
         // stragglers from the previous SSRC so one delayed UDP packet cannot wipe held state.
         if (len >= 12) {
             var id = 0
             for (i in 8..11) id = (id shl 8) or (buf[i].toInt() and 255)
             if (source != id) {
-                if (source != null && prevSource == id && now - sourceSwitchedAtNs < OLD_SOURCE_GRACE_NS) {
+                val t = nanoTime()
+                if (source != null && prevSource == id && t - sourceSwitchedAtNs < OLD_SOURCE_GRACE_NS) {
                     duplicates++
                     return
                 }
                 if (source != null) {
                     prevSource = source
-                    sourceSwitchedAtNs = now
+                    sourceSwitchedAtNs = t
                 }
                 clearHeld()
                 lastSeq = -1
@@ -100,9 +109,9 @@ class RtpReorder(
             forward(buf, len, seq)
             return
         }
-        if (heldSeq.indexOf(seq) >= 0) {
+        if (slotOf(seq) >= 0) {
             duplicates++
-            flushExpiredAt(now)
+            flushExpiredAt(nanoTime())
             return
         }
         if (heldCount >= slots) {
@@ -125,22 +134,29 @@ class RtpReorder(
                 }
             }
         }
-        val slot = heldSeq.indexOf(-1)
-        if (slot >= 0) {
+        if (freeTop > 0) {
+            val slot = freeSlots[--freeTop]
+            val t = nanoTime()
             System.arraycopy(buf, 0, held[slot], 0, len)
             heldLen[slot] = len
             heldSeq[slot] = seq
-            heldAtNs[slot] = now
+            heldAtNs[slot] = t
+            seqToSlot[seq and SEQ_INDEX_MASK] = slot
             heldCount++
             if (nackedUntilSeq >= 0 && !hasNewGap) {
                 val beyond = (seq - nackedUntilSeq) and 0xFFFF
                 if (beyond in 1 until MAX_DISTANCE && hasMissingIn(nackedUntilSeq, seq)) {
                     hasNewGap = true
-                    newGapSinceNs = now
+                    newGapSinceNs = t
                 }
             }
-            flushExpiredAt(now)
+            flushExpiredAt(t)
         }
+    }
+
+    private fun slotOf(seq: Int): Int {
+        val s = seqToSlot[seq and SEQ_INDEX_MASK]
+        return if (s >= 0 && heldSeq[s] == seq) s else -1
     }
 
     /** Packets are waiting for a missing one (the receive loop then wakes up within a few ms). */
@@ -192,7 +208,7 @@ class RtpReorder(
         val count = (endSeq - startSeq) and 0xFFFF
         if (count == 0 || count > MAX_DISTANCE) return false
         for (i in 0 until count) {
-            if (heldSeq.indexOf((startSeq + i) and 0xFFFF) < 0) return true
+            if (slotOf((startSeq + i) and 0xFFFF) < 0) return true
         }
         return false
     }
@@ -204,7 +220,7 @@ class RtpReorder(
             var bits = 0L
             for (i in chunkStart until chunkEnd) {
                 val s = (startSeq + i) and 0xFFFF
-                if (heldSeq.indexOf(s) < 0) bits = bits or (1L shl (i - chunkStart))
+                if (slotOf(s) < 0) bits = bits or (1L shl (i - chunkStart))
             }
             if (bits != 0L) cb((startSeq + chunkStart) and 0xFFFF, bits)
             chunkStart += 64
@@ -267,7 +283,7 @@ class RtpReorder(
     /** Feed held packets that are now next in line. */
     private fun drainHeld() {
         while (heldCount > 0) {
-            val slot = heldSeq.indexOf((lastSeq + 1) and 0xFFFF)
+            val slot = slotOf((lastSeq + 1) and 0xFFFF)
             if (slot < 0) break
             release(slot)
         }
@@ -298,18 +314,26 @@ class RtpReorder(
 
     private fun release(slot: Int) {
         val seq = heldSeq[slot]
+        val len = heldLen[slot]
         heldSeq[slot] = -1
+        seqToSlot[seq and SEQ_INDEX_MASK] = -1
         heldCount--
         if (heldCount == 0) {
             nackedUntilSeq = -1
             hasNewGap = false
         }
-        forward(held[slot], heldLen[slot], seq)
+        forward(held[slot], len, seq)
+        freeSlots[freeTop++] = slot
     }
 
     private fun clearHeld() {
-        heldSeq.fill(-1)
-        heldCount = 0
+        if (heldCount > 0) {
+            heldSeq.fill(-1)
+            seqToSlot.fill(-1)
+            for (i in 0 until slots) freeSlots[i] = i
+            freeTop = slots
+            heldCount = 0
+        }
         nackedUntilSeq = -1
         hasNewGap = false
     }
@@ -318,6 +342,8 @@ class RtpReorder(
         const val MAX_PACKET = 2048
         /** Largest forward gap worth holding/NACKing instead of falling back to a keyframe. */
         const val MAX_DISTANCE = 192
+        private const val SEQ_INDEX_SIZE = 256
+        private const val SEQ_INDEX_MASK = SEQ_INDEX_SIZE - 1
         /** Packets this far behind are stale copies/old retransmits, never a stream restart. */
         const val LATE_DISTANCE = 4096
         /** Ignore delayed stragglers from the previous SSRC for this long after a stream restart. */

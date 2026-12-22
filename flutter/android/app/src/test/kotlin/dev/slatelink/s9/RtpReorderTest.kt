@@ -380,6 +380,86 @@ private fun testMultiChunkNackOver64Packets() {
     check(nackSeqs(nacks) == (1001..1070).toList()) { "multi-chunk NACK mismatch" }
 }
 
+private fun testStress10kPacketsAndMalformedLengths() {
+    var nowNs = 0L
+    var deliveredCount = 0
+    var lastDelivered = -1
+    val pendingRetransmit = ArrayDeque<Pair<Long, Int>>() // (deliverAtNs, seq)
+    var ssrc = 0x33445566
+    val reorder = RtpReorder(
+        slots = 256,
+        waitNs = ms(3),
+        recoverNs = ms(100),
+        retryNs = ms(20),
+        nanoTime = { nowNs },
+        deliver = { buf, _ ->
+            val seq = RtpReorder.seqOf(buf)
+            if (lastDelivered >= 0) {
+                val step = (seq - lastDelivered) and 0xFFFF
+                check(step in 1..RtpReorder.MAX_DISTANCE) {
+                    "out-of-order or backward delivery in stress test: prev=$lastDelivered seq=$seq"
+                }
+            }
+            lastDelivered = seq
+            deliveredCount++
+        },
+        onMissing = { base, bits ->
+            for (i in 0 until 64) {
+                if ((bits and (1L shl i)) != 0L) {
+                    val s = (base + i) and 0xFFFF
+                    pendingRetransmit.addLast((nowNs + ms(4)) to s)
+                }
+            }
+        },
+    )
+
+    // Malformed lengths must be ignored safely.
+    reorder.push(ByteArray(2), 2)
+    reorder.push(ByteArray(16), 32) // len > buf.size
+    check(deliveredCount == 0)
+
+    var seq = 65500
+    for (i in 0 until 10_000) {
+        nowNs += ms(1)
+        // Deliver any scheduled retransmissions.
+        while (pendingRetransmit.isNotEmpty() && pendingRetransmit.first().first <= nowNs) {
+            val (_, rseq) = pendingRetransmit.removeFirst()
+            reorder.push(rtpPacket(rseq, ssrc), 16)
+        }
+        // Every 2000 packets, simulate a stream restart with new SSRC + old straggler.
+        if (i > 0 && i % 2000 == 0) {
+            val oldSsrc = ssrc
+            ssrc++
+            pendingRetransmit.clear()
+            lastDelivered = -1
+            seq = (seq - 50) and 0xFFFF // inside LATE_DISTANCE of old stream
+            reorder.push(rtpPacket(seq, ssrc), 16)
+            reorder.push(rtpPacket((seq + 10) and 0xFFFF, oldSsrc), 16) // straggler ignored
+            seq = (seq + 1) and 0xFFFF
+            continue
+        }
+        val cur = seq
+        seq = (seq + 1) and 0xFFFF
+        // Drop ~4% of packets (recovered by NACK), duplicate ~2%.
+        if (i % 25 == 7) {
+            reorder.flushExpired()
+            continue
+        }
+        reorder.push(rtpPacket(cur, ssrc), 16)
+        if (i % 50 == 13) reorder.push(rtpPacket(cur, ssrc), 16) // duplicate
+        if (reorder.hasHeld()) reorder.flushExpired()
+    }
+    nowNs += ms(10)
+    while (pendingRetransmit.isNotEmpty()) {
+        val (_, rseq) = pendingRetransmit.removeFirst()
+        reorder.push(rtpPacket(rseq, ssrc), 16)
+    }
+    nowNs += ms(150)
+    reorder.flushExpired()
+    check(!reorder.hasHeld()) { "held packets leaked after stress drain" }
+    check(deliveredCount >= 9_900) { "too few packets delivered in stress test: $deliveredCount" }
+}
+
 fun main() {
     testConsecutiveGapGetsFullRecoveryWindow()
     testExpiredHeadGapPreservesNewerGap()
@@ -392,5 +472,6 @@ fun main() {
     testNegativeNanoTimeAndOldSsrcReturnAfterGrace()
     testBufferFullFlushesOnlyOldestGap()
     testMultiChunkNackOver64Packets()
-    println("RtpReorderTest: all 11 tests passed")
+    testStress10kPacketsAndMalformedLengths()
+    println("RtpReorderTest: all 12 tests passed")
 }
