@@ -55,12 +55,11 @@ class InputForwarder(
 
     private fun send(packet: ByteArray, important: Boolean) {
         sink(packet)
-        // Wi-Fi: send state changes twice more (4 ms and 8 ms later) as separate datagrams, so a
-        // short loss burst can't drop a stroke/key/button edge. The PC drops duplicates by
-        // sequence number.
+        // Fit both key retries inside the typist step before the next sequence supersedes them.
         if (important && redundantStateChanges) {
-            runCatching { keepalive.schedule({ sink(packet) }, 4, TimeUnit.MILLISECONDS) }
-            runCatching { keepalive.schedule({ sink(packet) }, 8, TimeUnit.MILLISECONDS) }
+            val key = packet[1] == 'K'.code.toByte()
+            runCatching { keepalive.schedule({ sink(packet) }, InputTiming.firstRetryMs(key), TimeUnit.MILLISECONDS) }
+            runCatching { keepalive.schedule({ sink(packet) }, InputTiming.secondRetryMs(key), TimeUnit.MILLISECONDS) }
         }
     }
 
@@ -200,14 +199,14 @@ class InputForwarder(
     // keyboard used to go out as thousands of frames at once, overflowing the send queue (it
     // drops the oldest: half the text vanished) and, on Wi-Fi, landing each redundant copy
     // after newer frames, where the PC discards it as out of order (a lost frame = a lost
-    // letter). With a gap longer than the 4 ms redundancy delay, every copy arrives in order.
+    // letter). Leave time for both scheduled retries before advancing.
     private val typist = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SlateLink-Typist").apply { isDaemon = true }
     }
 
     private fun keyStep(code: Int, down: Boolean) {
         synchronized(lock) { sendKeyLocked(code, down) }
-        Thread.sleep(if (redundantStateChanges) 6 else 1)
+        Thread.sleep(if (redundantStateChanges) InputTiming.KEY_STEP_MS else 1L)
     }
 
     private fun onTypist(block: () -> Unit) {

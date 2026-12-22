@@ -112,8 +112,8 @@ impl Cache {
             slot.seq = seq;
             slot.len = packet.len();
             slot.at = Instant::now();
-            slot.data.resize(packet.len(), 0);
-            slot.data.copy_from_slice(packet);
+            slot.data.clear();
+            slot.data.extend_from_slice(packet);
         }
     }
 
@@ -128,7 +128,7 @@ impl Cache {
             if count == 0 {
                 return;
             }
-            let mut out = Vec::with_capacity(MAX_RETRANSMIT as usize);
+            let mut out = Vec::with_capacity(bits.count_ones() as usize);
             let mut missed = 0u64;
             for i in 0..MAX_RETRANSMIT {
                 if bits & (1u64 << i) == 0 {
@@ -216,15 +216,19 @@ impl NackQueue {
         if state.closed {
             return false;
         }
-        if state.jobs.len() >= self.capacity {
+        let full = state.jobs.len() >= self.capacity;
+        if full {
             state.jobs.pop_front();
+        }
+        state.jobs.push_back(job);
+        drop(state);
+        self.ready.notify_one();
+        if full {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped == 1 || dropped % 1000 == 0 {
                 warn!(dropped, "NACK queue full; dropped oldest retransmit request");
             }
         }
-        state.jobs.push_back(job);
-        self.ready.notify_one();
         true
     }
 

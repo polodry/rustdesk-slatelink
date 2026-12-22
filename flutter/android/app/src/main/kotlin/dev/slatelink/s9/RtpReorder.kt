@@ -23,22 +23,37 @@ class RtpReorder(
     private val held = Array(slots) { ByteArray(MAX_PACKET) }
     private val heldLen = IntArray(slots)
     private val heldSeq = IntArray(slots) { -1 }
+    private val heldAtNs = LongArray(slots)
     private var heldCount = 0
-    private var heldSinceNs = 0L
     private var lastNackNs = 0L
+    private var nackedUntilSeq = -1
+    private var hasNewGap = false
+    private var newGapSinceNs = 0L
     private var lastSeq = -1
     private var source: Int? = null
+    private var prevSource: Int? = null
+    private var sourceSwitchedAtNs = 0L
 
     /** Duplicate / too-late packets dropped since the last read (the caller resets it). */
     var duplicates = 0
 
     fun push(buf: ByteArray, len: Int) {
         if (len < 4) return
-        // A restarted sender may reuse a sequence in the late-packet window.
+        val now = nanoTime()
+        // A restarted sender may reuse a sequence in the late-packet window. Ignore brief
+        // stragglers from the previous SSRC so one delayed UDP packet cannot wipe held state.
         if (len >= 12) {
             var id = 0
             for (i in 8..11) id = (id shl 8) or (buf[i].toInt() and 255)
             if (source != id) {
+                if (source != null && prevSource == id && now - sourceSwitchedAtNs < OLD_SOURCE_GRACE_NS) {
+                    duplicates++
+                    return
+                }
+                if (source != null) {
+                    prevSource = source
+                    sourceSwitchedAtNs = now
+                }
                 clearHeld()
                 lastSeq = -1
                 source = id
@@ -49,55 +64,82 @@ class RtpReorder(
             forward(buf, len, seq)
             return
         }
-        val diff = (seq - lastSeq - 1) and 0xFFFF
-        when {
-            diff == 0 -> {
-                forward(buf, len, seq)
-                drainHeld()
-            }
-            diff >= 0x10000 - LATE_DISTANCE -> duplicates++ // late copy / duplicate: drop
-            diff < MAX_DISTANCE && len <= MAX_PACKET -> {
-                if (heldCount >= slots) flushHeld(all = true)
-                val nowDiff = (seq - lastSeq - 1) and 0xFFFF
-                when {
-                    nowDiff == 0 -> {
-                        forward(buf, len, seq)
-                        drainHeld()
-                    }
-                    nowDiff >= 0x10000 - LATE_DISTANCE -> duplicates++
-                    nowDiff < MAX_DISTANCE -> {
-                        if (heldSeq.indexOf(seq) < 0) {
-                            val slot = heldSeq.indexOf(-1)
-                            if (slot >= 0) {
-                                val now = nanoTime()
-                                if (heldCount == 0) {
-                                    heldSinceNs = now
-                                    lastNackNs = 0L
-                                }
-                                System.arraycopy(buf, 0, held[slot], 0, len)
-                                heldLen[slot] = len
-                                heldSeq[slot] = seq
-                                heldCount++
-                                val t = nanoTime()
-                                if (t - heldSinceNs >= recoverNs) flushHeld(all = true)
-                                else maybeNack(t)
-                            }
-                        }
-                    }
-                    else -> { // huge jump right after a flush: treat as a fresh stream
-                        clearHeld()
-                        forward(buf, len, seq)
-                    }
+        var diff = (seq - lastSeq - 1) and 0xFFFF
+        if (diff == 0) {
+            forward(buf, len, seq)
+            drainHeld()
+            return
+        }
+        if (diff >= 0x10000 - LATE_DISTANCE) {
+            duplicates++ // late copy / duplicate: drop
+            return
+        }
+        // A high-rate burst while waiting for an early gap can push `diff` past MAX_DISTANCE;
+        // if `seq` continues the held run, flush oldest gaps instead of discarding held packets.
+        if (diff >= MAX_DISTANCE && heldCount > 0) {
+            val highSeq = maxHeldSeq()
+            if (highSeq >= 0 && ((seq - highSeq - 1) and 0xFFFF) < MAX_DISTANCE) {
+                while (heldCount > 0 && ((seq - lastSeq - 1) and 0xFFFF) >= MAX_DISTANCE) {
+                    flushOneGap()
+                }
+                diff = (seq - lastSeq - 1) and 0xFFFF
+                if (diff == 0) {
+                    forward(buf, len, seq)
+                    drainHeld()
+                    return
                 }
             }
-            diff < MAX_DISTANCE -> { // early but too big to hold: give up on the gap
-                flushHeld(all = true)
-                forward(buf, len, seq)
+        }
+        if (diff >= MAX_DISTANCE) { // huge jump: the PC restarted the stream
+            clearHeld()
+            forward(buf, len, seq)
+            return
+        }
+        if (len > MAX_PACKET) { // early but too big to hold: give up on the gap
+            flushHeld(all = true)
+            forward(buf, len, seq)
+            return
+        }
+        if (heldSeq.indexOf(seq) >= 0) {
+            duplicates++
+            flushExpiredAt(now)
+            return
+        }
+        if (heldCount >= slots) {
+            flushHeld(all = false)
+            val nowDiff = (seq - lastSeq - 1) and 0xFFFF
+            when {
+                nowDiff == 0 -> {
+                    forward(buf, len, seq)
+                    drainHeld()
+                    return
+                }
+                nowDiff >= 0x10000 - LATE_DISTANCE -> {
+                    duplicates++
+                    return
+                }
+                nowDiff >= MAX_DISTANCE -> {
+                    clearHeld()
+                    forward(buf, len, seq)
+                    return
+                }
             }
-            else -> { // huge jump: the PC restarted the stream
-                clearHeld()
-                forward(buf, len, seq)
+        }
+        val slot = heldSeq.indexOf(-1)
+        if (slot >= 0) {
+            System.arraycopy(buf, 0, held[slot], 0, len)
+            heldLen[slot] = len
+            heldSeq[slot] = seq
+            heldAtNs[slot] = now
+            heldCount++
+            if (nackedUntilSeq >= 0 && !hasNewGap) {
+                val beyond = (seq - nackedUntilSeq) and 0xFFFF
+                if (beyond in 1 until MAX_DISTANCE && hasMissingIn(nackedUntilSeq, seq)) {
+                    hasNewGap = true
+                    newGapSinceNs = now
+                }
             }
+            flushExpiredAt(now)
         }
     }
 
@@ -107,39 +149,98 @@ class RtpReorder(
     /** Called by the receive loop every few ms while packets are held: retry NACKs, then give up. */
     fun flushExpired() {
         if (heldCount == 0) return
-        val now = nanoTime()
-        if (now - heldSinceNs >= recoverNs) flushHeld(all = true) else maybeNack(now)
+        flushExpiredAt(nanoTime())
     }
 
-    private fun maybeNack(now: Long) {
-        val cb = onMissing ?: return
-        if (now - heldSinceNs < waitNs) return
-        if (lastNackNs != 0L && now - lastNackNs < retryNs) return
-        lastNackNs = now
-        // The earliest held packet bounds the gap we know about. Missing sequences below it are
-        // checked against the held slots: everything in between that isn't held was lost.
+    private fun flushExpiredAt(now: Long) {
+        while (heldCount > 0 && now - headGapSinceNs() >= recoverNs) {
+            flushOneGap()
+        }
+        if (heldCount > 0) maybeNack(now)
+    }
+
+    private fun headGapSinceNs(): Long {
+        var found = false
+        var earliest = 0L
+        for (i in 0 until slots) {
+            if (heldSeq[i] >= 0 && (!found || heldAtNs[i] - earliest < 0L)) {
+                earliest = heldAtNs[i]
+                found = true
+            }
+        }
+        return earliest
+    }
+
+    private fun maxHeldDist(): Int {
         var maxDist = 0
         for (i in 0 until slots) {
             val s = heldSeq[i]
             if (s >= 0) {
                 val d = (s - lastSeq) and 0xFFFF
-                if (d > maxDist && d < MAX_DISTANCE) maxDist = d
+                if (d > maxDist && d <= MAX_DISTANCE) maxDist = d
             }
         }
-        if (maxDist <= 1) return
-        val base = (lastSeq + 1) and 0xFFFF
-        // One NACK frame carries 64 bits; larger gaps are sent as consecutive chunks.
+        return maxDist
+    }
+
+    private fun maxHeldSeq(): Int {
+        val d = maxHeldDist()
+        return if (d > 0) (lastSeq + d) and 0xFFFF else -1
+    }
+
+    private fun hasMissingIn(startSeq: Int, endSeq: Int): Boolean {
+        val count = (endSeq - startSeq) and 0xFFFF
+        if (count == 0 || count > MAX_DISTANCE) return false
+        for (i in 0 until count) {
+            if (heldSeq.indexOf((startSeq + i) and 0xFFFF) < 0) return true
+        }
+        return false
+    }
+
+    private fun emitNacks(cb: (Int, Long) -> Unit, startSeq: Int, count: Int) {
         var chunkStart = 0
-        val count = maxDist - 1
         while (chunkStart < count) {
             val chunkEnd = minOf(chunkStart + 64, count)
             var bits = 0L
             for (i in chunkStart until chunkEnd) {
-                val s = (base + i) and 0xFFFF
+                val s = (startSeq + i) and 0xFFFF
                 if (heldSeq.indexOf(s) < 0) bits = bits or (1L shl (i - chunkStart))
             }
-            if (bits != 0L) cb((base + chunkStart) and 0xFFFF, bits)
+            if (bits != 0L) cb((startSeq + chunkStart) and 0xFFFF, bits)
             chunkStart += 64
+        }
+    }
+
+    private fun maybeNack(now: Long) {
+        val cb = onMissing ?: return
+        val maxDist = maxHeldDist()
+        if (maxDist <= 1) return
+        val base = (lastSeq + 1) and 0xFFFF
+        val highSeq = (lastSeq + maxDist) and 0xFFFF
+
+        // Full NACK / retry pass for all missing sequences below the highest held packet.
+        val dueFull = if (nackedUntilSeq < 0) {
+            now - headGapSinceNs() >= waitNs
+        } else {
+            now - lastNackNs >= retryNs
+        }
+        if (dueFull) {
+            lastNackNs = now
+            nackedUntilSeq = highSeq
+            hasNewGap = false
+            emitNacks(cb, base, maxDist - 1)
+            return
+        }
+
+        // Between retries, NACK newly discovered gaps beyond `nackedUntilSeq` once their own
+        // reorder grace (`waitNs`) has elapsed, without re-NACKing older gaps early.
+        if (nackedUntilSeq >= 0 && hasNewGap && now - newGapSinceNs >= waitNs) {
+            val extraCount = (highSeq - nackedUntilSeq) and 0xFFFF
+            if (extraCount in 1..MAX_DISTANCE) {
+                emitNacks(cb, nackedUntilSeq, extraCount)
+                nackedUntilSeq = highSeq
+            }
+            hasNewGap = false
         }
     }
 
@@ -148,28 +249,49 @@ class RtpReorder(
         deliver(buf, len)
     }
 
+    private fun syncNackStateAfterAdvance() {
+        if (heldCount == 0) {
+            nackedUntilSeq = -1
+            hasNewGap = false
+            return
+        }
+        if (nackedUntilSeq >= 0) {
+            val remaining = (nackedUntilSeq - lastSeq - 1) and 0xFFFF
+            if (remaining == 0 || remaining >= 0x8000) {
+                nackedUntilSeq = -1
+                hasNewGap = false
+            }
+        }
+    }
+
     /** Feed held packets that are now next in line. */
     private fun drainHeld() {
         while (heldCount > 0) {
             val slot = heldSeq.indexOf((lastSeq + 1) and 0xFFFF)
-            if (slot < 0) return
+            if (slot < 0) break
             release(slot)
         }
+        syncNackStateAfterAdvance()
+    }
+
+    /** Release the lowest-sequence held packet (giving up on the head gap) and drain contiguous. */
+    private fun flushOneGap() {
+        var best = -1
+        var bestDist = Int.MAX_VALUE
+        for (i in 0 until slots) {
+            if (heldSeq[i] < 0) continue
+            val d = (heldSeq[i] - lastSeq) and 0xFFFF
+            if (d < bestDist) { bestDist = d; best = i }
+        }
+        if (best < 0) return
+        release(best)
+        drainHeld()
     }
 
     /** Deliver held packets in sequence order, exposing any remaining gaps to [deliver]. */
     private fun flushHeld(all: Boolean = false) {
         while (heldCount > 0) {
-            var best = -1
-            var bestDist = Int.MAX_VALUE
-            for (i in 0 until slots) {
-                if (heldSeq[i] < 0) continue
-                val d = (heldSeq[i] - lastSeq) and 0xFFFF
-                if (d < bestDist) { bestDist = d; best = i }
-            }
-            if (best < 0) break
-            release(best)
-            drainHeld()
+            flushOneGap()
             if (!all && heldCount < slots) return
         }
     }
@@ -179,8 +301,8 @@ class RtpReorder(
         heldSeq[slot] = -1
         heldCount--
         if (heldCount == 0) {
-            heldSinceNs = 0L
-            lastNackNs = 0L
+            nackedUntilSeq = -1
+            hasNewGap = false
         }
         forward(held[slot], heldLen[slot], seq)
     }
@@ -188,8 +310,8 @@ class RtpReorder(
     private fun clearHeld() {
         heldSeq.fill(-1)
         heldCount = 0
-        heldSinceNs = 0L
-        lastNackNs = 0L
+        nackedUntilSeq = -1
+        hasNewGap = false
     }
 
     companion object {
@@ -198,6 +320,8 @@ class RtpReorder(
         const val MAX_DISTANCE = 192
         /** Packets this far behind are stale copies/old retransmits, never a stream restart. */
         const val LATE_DISTANCE = 4096
+        /** Ignore delayed stragglers from the previous SSRC for this long after a stream restart. */
+        const val OLD_SOURCE_GRACE_NS = 2_000_000_000L
         fun seqOf(buf: ByteArray): Int = ((buf[2].toInt() and 0xFF) shl 8) or (buf[3].toInt() and 0xFF)
     }
 }

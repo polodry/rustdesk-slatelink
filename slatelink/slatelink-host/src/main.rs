@@ -708,6 +708,7 @@ async fn async_main(boosted: bool) -> Result<()> {
     }
 
     let video_shutdown = shutdown_rx;
+    let video_stats = retransmit.clone();
     let video_task = tokio::spawn(async move {
         if local_mutter {
             gnome_video_loop(
@@ -772,6 +773,11 @@ async fn async_main(boosted: bool) -> Result<()> {
 
     if let Some(task) = mic_task {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+    }
+    let video_drops = video_stats.as_ref().map_or(0, |r| r.nack_drops());
+    let audio_drops = audio_relay.as_ref().map_or(0, |r| r.nack_drops());
+    if video_drops + audio_drops > 0 {
+        info!(video_drops, audio_drops, "Session retransmit requests dropped");
     }
     // Clean up on errors too: the GNOME session and the "running" state must not outlive us.
     if let Some(m) = &mutter {

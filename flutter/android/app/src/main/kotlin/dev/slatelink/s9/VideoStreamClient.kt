@@ -368,8 +368,7 @@ private class RtpHevcDepacketizer(
         }
         packets = 0; lostPackets = 0; lossEvents = 0; retransmitRequests = 0; statsAtMs = now
     }
-    private var framePtsUs = 0L
-    private var prevFrameTs = -1
+    private val clock = FrameClock()
     private var auIsKeyFrame = false
     /** After a loss: the rest of the current frame is incomplete; skip up to its last packet. */
     private var skipUntilAuEnd = false
@@ -508,7 +507,7 @@ private class RtpHevcDepacketizer(
             inFragmentedNal = false
         }
         if (marker && auBuffer.size > 0 && !inFragmentedNal && codecConfigSent) {
-            val ptsUs = nextFramePtsUs(ts)
+            val ptsUs = clock.nextFramePtsUs(ts)
             val flags = if (auIsKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
             decoder.submitAccessUnit(auBuffer.data, ptsUs, flags, auBuffer.size)
             auBuffer.reset()
@@ -516,23 +515,6 @@ private class RtpHevcDepacketizer(
         }
     }
 
-    /**
-     * Presentation time from the real RTP 90 kHz timestamp instead of assuming 120 fps. Real
-     * cadence keeps decoder latency/statistics and frame ordering accurate at 60, 90 or 120 Hz.
-     */
-    private fun nextFramePtsUs(ts: Int): Long {
-        val prev = prevFrameTs
-        if (prev >= 0) {
-            val delta = (ts.toLong() - prev.toLong()) and 0xFFFF_FFFFL
-            framePtsUs += when {
-                // Normal frame spacing is 750..3000 ticks (8.3..33 ms); tolerate up to 5 s.
-                delta in 1..450_000L -> (delta * 1000L + 45L) / 90L
-                else -> 16_667L // duplicate timestamp / stream jump: keep PTS strictly advancing
-            }
-        }
-        prevFrameTs = ts
-        return framePtsUs
-    }
 
     /** First NAL of this RTP packet is an AUD (35) or VPS (32): the start of an access unit. */
     private fun startsAccessUnit(buf: ByteArray, len: Int): Boolean {
