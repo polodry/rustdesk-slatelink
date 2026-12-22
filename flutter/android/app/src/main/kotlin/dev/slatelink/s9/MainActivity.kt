@@ -343,6 +343,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
                 // PC side) needs a second back within 2 s.
                 val now = SystemClock.uptimeMillis()
                 if (now - lastBackMs < 2_000) {
+                    session.releaseAndClose()
                     unpin()
                     finish()
                 } else {
@@ -1414,7 +1415,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, SlateLinkSessi
             inputForwarder.releaseAll()
             gamepadForwarder.releaseAll()
             sPenBridge.releasePen()
-            session.close()
+            session.releaseAndClose()
             unpin()
             setResult(RESULT_FIRST_USER)
             finish()

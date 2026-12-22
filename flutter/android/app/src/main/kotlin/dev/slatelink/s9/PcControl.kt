@@ -30,6 +30,7 @@ class PcControl(
     private val onConnectedTo: (String) -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
+    @Volatile private var releasing = false
     private val commands = LinkedBlockingQueue<String>()
     private var worker: Thread? = null
     @Volatile private var socket: Socket? = null
@@ -94,6 +95,13 @@ class PcControl(
     }
 
     /** Ends the session: the agent stops SlateLink on the PC after a short grace period. */
+    /** Wake the authenticated worker to release its own stream without blocking the UI. */
+    fun releaseStream() {
+        releasing = true
+        running.set(false)
+        commands.offer("")
+    }
+
     fun close() {
         running.set(false)
         runCatching { socket?.close() }
@@ -176,6 +184,7 @@ class PcControl(
                             break
                         }
                         val mode = commands.poll(2, TimeUnit.SECONDS)
+                        if (!running.get()) break
                         if (mode == DIRECT_CMD) {
                             val (ssid, psk) = direct ?: continue
                             val r = send(out, reader, "DIRECT ssid=$ssid psk=$psk")
@@ -223,6 +232,7 @@ class PcControl(
                             commands.offer(wanted)
                         }
                     }
+                    if (releasing) send(out, reader, "RELEASE")
                 }
             } catch (_: InterruptedException) {
                 break

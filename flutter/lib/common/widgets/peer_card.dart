@@ -57,25 +57,30 @@ class _PeerCardState extends State<_PeerCard>
     final peer = widget.peer;
     return Card(
       margin: EdgeInsets.zero,
-      child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
-        Padding(padding: const EdgeInsets.only(left: 12, right: 4),
+      child: StreamActions(
+        key: ValueKey((peer.id, peer.hostname)),
+        pc: {'rustdesk_id': peer.id, 'pc_name': peer.hostname},
+        connect: (id) => widget.connect(context, id),
+        header: Padding(
+          padding: const EdgeInsets.only(left: 10, right: 4),
           child: Row(children: [
-            getOnline(8, peer.online),
+            Stack(children: [
+              getPlatformImage(peer.platform, size: 26),
+              Positioned(bottom: 0, right: 0, child: getOnline(8, peer.online)),
+            ]),
+            const SizedBox(width: 6),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(peer.alias.isEmpty ? peer.hostname : peer.alias, maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.bold)),
               Text(formatID(peer.id), style: Theme.of(context).textTheme.bodySmall, maxLines: 1),
+              if (peer.tags.isNotEmpty)
+                Text(peer.tags.join(' · '), style: Theme.of(context).textTheme.bodySmall,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
             ])),
             checkBoxOrActionMoreLandscape(peer, isTile: false),
-          ])),
-        const SizedBox(height: 6),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: StreamActions(
-            key: ValueKey((peer.id, peer.hostname)),
-            pc: {'rustdesk_id': peer.id, 'pc_name': peer.hostname},
-            connect: (id) => widget.connect(context, id),
-          )),
-      ]),
+          ]),
+        ),
+      ),
     );
   }
 

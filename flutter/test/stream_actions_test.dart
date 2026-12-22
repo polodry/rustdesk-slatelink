@@ -55,6 +55,30 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'RustDesk'), findsOneWidget);
   });
 
+  testWidgets("tapping a card uses its saved engine", (tester) async {
+    final connected = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
+      if (call.method == "read")
+        return {"stream_modes": r'{"[\"123456789\",\"fedora\"]":"standard"}'};
+      return null;
+    });
+    addTearDown(
+        () => messenger.setMockMethodCallHandler(SlateStore.channel, null));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StreamActions(
+      pc: pc,
+      connect: connected.add,
+      header: const Text("fedora"),
+    ))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("fedora"));
+    await tester.pumpAndSettle();
+    expect(connected, ["123456789"]);
+    expect(SlateStore.takeAuto("123456789"), isNull);
+  });
+
   testWidgets('an abandoned Auto request cannot affect a later ordinary login',
       (tester) async {
     SlateStore.nextAuto = {...pc, 'engine': 'auto'};

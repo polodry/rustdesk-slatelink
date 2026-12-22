@@ -6,6 +6,21 @@ from slatelink_agent import Agent, CONTROL_PORT, DIRECT_SSID, apply_tablet_reque
 
 
 class Recovery(unittest.TestCase):
+    def test_only_current_tablet_can_release_its_own_stream(self):
+        import threading
+        agent = Agent.__new__(Agent)
+        agent.lock = threading.RLock()
+        agent.owner = object()
+        agent.owner_kind = "tablet"
+        agent.stop = Mock()
+        agent.release_stream(object())
+        agent.owner_kind = "panel"
+        agent.release_stream(agent.owner)
+        agent.stop.assert_not_called()
+        agent.owner_kind = "tablet"
+        agent.release_stream(agent.owner)
+        agent.stop.assert_called_once()
+
     def test_direct_preserves_spaces(self):
         key = " a b=c d  "
         self.assertEqual(direct_credentials(f"DIRECT ssid={DIRECT_SSID} psk={key}"),

@@ -1159,6 +1159,12 @@ class Agent:
         if self.tablet_conn is handler:
             self.tablet_seen = time.monotonic()
 
+    def release_stream(self, handler: object) -> None:
+        """A deliberate exit only releases the stream owned by this control socket."""
+        with self.lock:
+            if self.owner is handler and self.owner_kind == "tablet":
+                self.stop("tablet released stream", by_user=False)
+
     def disconnected(self, handler: object) -> None:
         with self.lock:
             if self.tablet_conn is handler:
@@ -1452,6 +1458,9 @@ class Handler(socketserver.StreamRequestHandler):
                     self.reply(AGENT.start_for_tablet(self, transport, mode, peer, fps, lowres))
                 elif verb == "APPLY":
                     self.reply(AGENT.apply_settings())
+                elif verb == "RELEASE":
+                    AGENT.release_stream(self)
+                    self.reply("OK released")
                 elif verb == "STOP":
                     AGENT.stop(f"STOP from {opts.get('source', peer)}", by_user=True)
                     self.reply("OK stopped")

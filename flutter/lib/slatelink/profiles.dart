@@ -275,7 +275,9 @@ class _StreamDevicesState extends State<StreamDevices> {
 }
 
 class StreamActions extends StatefulWidget {
-  const StreamActions({super.key, required this.pc, required this.connect});
+  const StreamActions(
+      {super.key, required this.pc, required this.connect, this.header});
+  final Widget? header;
   final Config pc;
   final ValueChanged<String> connect;
   @override
@@ -427,7 +429,7 @@ class _StreamActionsState extends State<StreamActions> {
   @override
   Widget build(BuildContext context) {
     final hasId = (widget.pc['rustdesk_id'] ?? '').isNotEmpty;
-    return Row(children: [
+    final buttons = Row(children: [
       for (final entry in {
         if (hasId) 'auto': 'Auto',
         if (hasId) 'standard': 'RustDesk',
@@ -447,6 +449,17 @@ class _StreamActionsState extends State<StreamActions> {
                   onPressed: action,
                   child: label);
         }))
+    ]);
+    if (widget.header == null) return buttons;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: busy ? null : () => open(selected),
+        child: widget.header,
+      ),
+      const SizedBox(height: 4),
+      Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8), child: buttons),
     ]);
   }
 }

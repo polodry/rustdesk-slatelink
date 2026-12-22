@@ -195,6 +195,12 @@ class SlateLinkSession(
         close()
     }
 
+    fun releaseAndClose() {
+        pc?.releaseStream()
+        pc = null
+        close()
+    }
+
     fun close() {
         if (closed) return
         closed = true
