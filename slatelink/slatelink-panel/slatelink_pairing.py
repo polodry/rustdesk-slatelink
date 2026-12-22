@@ -92,3 +92,17 @@ class RustDeskPairs:
         reply("CHALLENGE " + nonce)
         proof = read(128).rstrip(b"\r\n")
         return secrets.compare_digest(proof, ("AUTH " + sign(key, "control:" + nonce)).encode())
+
+    def revoke(self, ident):
+        with self.lock:
+            if ident not in self.keys:
+                return False
+            updated = self.keys.copy()
+            del updated[ident]
+            private_write(self.registry, json.dumps(updated))
+            self.keys = updated
+            return True
+
+    def devices(self):
+        with self.lock:
+            return list(self.keys)

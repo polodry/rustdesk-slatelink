@@ -952,6 +952,7 @@ def _seat_guard_step(user: str, state: dict) -> None:
 class Agent:
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self.connections = {}
         self.token = load_token()
         self.pairs = None
         try:
@@ -1025,6 +1026,8 @@ class Agent:
                          fps: int | None = None, lowres: bool = False) -> str:
         cfg = apply_tablet_request(load_config(), transport, mode, peer_ip, fps, lowres)
         with self.lock:
+            if getattr(owner, "device_id", None) and owner.request not in self.connections:
+                return "ERR unauthorized"
             self.tablet_request = (transport, mode, peer_ip, fps, lowres)
             self.tablet_conn = owner
             self.tablet_seen = time.monotonic()
@@ -1402,6 +1405,12 @@ class Handler(socketserver.StreamRequestHandler):
                         valid = AGENT.pairs and AGENT.pairs.authenticate(device, self.reply, self.rfile.readline)
                     else:
                         valid = local or secrets.compare_digest(opts.get("token", "").encode(), AGENT.token.encode())
+                    if not authed and valid and device:
+                        with AGENT.lock:
+                            valid = device in AGENT.pairs.devices()
+                            if valid:
+                                self.device_id = device
+                                AGENT.connections[self.request] = device
                     if not authed and valid:
                         authed = True
                         self.request.settimeout(self.timeout)
@@ -1467,7 +1476,9 @@ class Handler(socketserver.StreamRequestHandler):
         except (OSError, ValueError):
             pass
         finally:
-            AGENT.disconnected(self)
+            with AGENT.lock:
+                AGENT.connections.pop(self.request, None)
+                AGENT.disconnected(self)
 
     def receive_file(self, parts: list[str], received: ReceivedBatch) -> bool:
         """`FILE|DROP <batch> <i> <n> <quoted name> <size>` + bytes from the tablet: saved under
@@ -1601,6 +1612,58 @@ class Server(socketserver.ThreadingTCPServer):
         super().server_bind()
 
 
+def manage_devices(host, request):
+    with host.lock:
+        if not host.pairs:
+            return {"ok": False, "error": "Pairing unavailable"}
+        if request.get("action") == "list":
+            return {"ok": True, "devices": host.pairs.devices()}
+        ident = request.get("id")
+        if request.get("action") != "revoke" or not isinstance(ident, str) or not host.pairs.revoke(ident):
+            return {"ok": False, "error": "Unknown device"}
+        for conn, device in list(host.connections.items()):
+            if device == ident:
+                del host.connections[conn]
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        if any(getattr(h, "device_id", None) == ident for h in (host.owner, host.tablet_conn)):
+            host.stop("device revoked", by_user=True)
+        return {"ok": True}
+
+
+class Management(socketserver.StreamRequestHandler):
+    timeout = 3
+
+    def handle(self):
+        try:
+            request = json.loads(self.rfile.readline(1024))
+            if isinstance(request, dict):
+                self.wfile.write((json.dumps(manage_devices(AGENT, request)) + "\n").encode())
+        except (ValueError, OSError):
+            return
+
+
+def start_management():
+    # Never expose revocation over the tablet TCP or USB transports.
+    if not os.environ.get("XDG_RUNTIME_DIR"):
+        return None
+    folder = Path(os.environ["XDG_RUNTIME_DIR"])
+    path = folder / "rustlink-trust.sock"
+    try:
+        meta = folder.stat()
+        if meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+            return None
+        path.unlink(missing_ok=True)
+        server = socketserver.UnixStreamServer(str(path), Management)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+    except OSError:
+        log("Local device management unavailable")
+        return None
+
+
 def main() -> int:
     global AGENT
     AGENT = Agent()
@@ -1627,6 +1690,7 @@ def main() -> int:
     threading.Thread(target=seat_guard, args=(stop,), daemon=True).start()
     threading.Thread(target=display_guard, args=(stop,), daemon=True).start()
 
+    management = start_management()
     next_adb = 0.0
     while not stop.is_set():
         AGENT.housekeeping()
@@ -1641,6 +1705,9 @@ def main() -> int:
         stop.wait(0.5)
 
     log("Shutting down")
+    if management:
+        management.shutdown()
+        management.server_close()
     server.shutdown()
     with AGENT.lock:
         AGENT._stop_process()

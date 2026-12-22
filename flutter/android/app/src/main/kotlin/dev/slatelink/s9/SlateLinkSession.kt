@@ -273,6 +273,7 @@ class SlateLinkSession(
         video = VideoStreamClient(
             dec,
             settings.useUsb,
+            selectedIp = { settings.hostIp },
             onKeyframeRequest = ::requestKeyframe,
             onNack = ::requestNack,
         ) { connected, detail ->
@@ -325,6 +326,7 @@ class SlateLinkSession(
         if (foreground && settings.audioEnabled) {
             audio = AudioReceiver(
                 settings.useUsb,
+                selectedIp = { settings.hostIp },
                 gameMode = settings.gameMode,
                 onNack = ::requestAudioNack,
             ).also { it.start() }

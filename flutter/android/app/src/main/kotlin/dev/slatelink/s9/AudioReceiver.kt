@@ -34,6 +34,7 @@ import kotlin.math.min
  */
 class AudioReceiver(
     private val useUsbTunnel: Boolean,
+    private val selectedIp: () -> String,
     /** Game mode: smaller buffers and lone network spikes concealed (lower delay, an occasional
      *  audible click is accepted). Off: buffers sized so the sound never breaks up. */
     private val gameMode: Boolean = false,
@@ -225,6 +226,7 @@ class AudioReceiver(
             onMissing = { base, bits -> onNack?.invoke(base, bits) },
         )
         var shortWait = false
+        val source = MediaSource(selectedIp)
         sock.use {
             while (running.get()) {
                 // While a packet is held for a gap, wake within 2 ms so the NACK and timeout
@@ -237,6 +239,10 @@ class AudioReceiver(
                 pkt.length = buf.size
                 try {
                     sock.receive(pkt)
+                    if (!source.accepts(pkt.address)) {
+                        if (shortWait) reorder.flushExpired()
+                        continue
+                    }
                 } catch (_: java.net.SocketTimeoutException) {
                     if (shortWait) reorder.flushExpired()
                     continue

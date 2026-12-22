@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VideoStreamClient(
     private val decoder: VideoDecoderSurface,
     private val useUsbTunnel: Boolean,
+    private val selectedIp: () -> String,
     private val videoPort: Int = SlateLinkConst.VIDEO_PORT,
     private val onKeyframeRequest: (() -> Unit)? = null,
     private val onNack: ((baseSeq: Int, bits: Long) -> Unit)? = null,
@@ -142,6 +143,7 @@ class VideoStreamClient(
                 decoder.resetStream()
                 val depacketizer = RtpHevcDepacketizer(decoder, onKeyframeRequest, onNack = onNack)
                 val pkt = DatagramPacket(packetBuf, packetBuf.size)
+                val source = MediaSource(selectedIp)
                 var gotPackets = false
                 var shortWait = false
                 while (running.get()) {
@@ -155,6 +157,10 @@ class VideoStreamClient(
                     }
                     try {
                         sock.receive(pkt)
+                        if (!source.accepts(pkt.address)) {
+                            if (shortWait) depacketizer.flushExpired()
+                            continue
+                        }
                         if (!gotPackets) {
                             gotPackets = true
                             onStatus(true, "Video: Connected (Wi-Fi RTP)")

@@ -7,14 +7,15 @@ prefix="$HOME/.local"
 base="$prefix/opt/rustdesk-slatelink"
 mkdir -p "$base" "$prefix/bin" "$prefix/share/applications" "$HOME/.config/systemd/user"
 stage=$(mktemp -d "$base/release.XXXXXXXX")
+cleanup() {
+    if [[ $(readlink "$base/current" || true) != "$stage/app" ]]; then
+        rm -rf -- "$stage"
+    fi
+}
+trap cleanup EXIT
 cp -a app "$stage/"
 "$stage/app/rustdesk" --version
 "$stage/app/slatelink-host" --help >/dev/null
-if [[ -L "$base/current" ]]; then
-    ln -sfn "$(readlink "$base/current")" "$base/previous"
-fi
-ln -s "$stage/app" "$stage/current"
-mv -Tf "$stage/current" "$base/current"
 launcher="$base/current/rustdesk"
 if [[ -x /usr/local/share/rustlink/current/rustdesk && -f /etc/systemd/system/rustdesk.service.d/50-rustlink.conf ]]; then
     launcher=/usr/local/share/rustlink/current/rustdesk
@@ -22,7 +23,7 @@ fi
 ln -sfn "$launcher" "$prefix/bin/rustdesk-slatelink"
 cat > "$prefix/share/applications/rustdesk-slatelink.desktop" <<DESKTOP
 [Desktop Entry]
-Name=RustLink (RustDesk + SlateLink)
+Name=RustLink
 StartupWMClass=rustdesk-slatelink
 Keywords=RustLink;RustDesk;SlateLink;
 Comment=Remote desktop and SlateLink display settings
@@ -52,5 +53,32 @@ for unit in app/services/*.service; do
     if [[ ! -e "$dest" && ! -L "$dest" ]]; then install -m644 "$unit" "$dest"; fi
 done
 systemctl --user daemon-reload
+old=$(readlink "$base/current" || true)
+active=()
+if [[ -n "$old" ]]; then
+    for unit in slatelink-agent slatelink-kvm; do
+        if systemctl --user is-active --quiet "$unit"; then active+=("$unit"); fi
+    done
+fi
+ln -s "$stage/app" "$stage/current"
+mv -Tf "$stage/current" "$base/current"
+if (( ${#active[@]} )); then
+    healthy() {
+        systemctl --user restart "${active[@]}" || return 1
+        sleep 2
+        for unit in "${active[@]}"; do
+            systemctl --user is-active --quiet "$unit" || return 1
+        done
+    }
+    if ! healthy; then
+        echo "New SlateLink processes failed startup checks. Restoring previous release." >&2
+        ln -s "$old" "$stage/restore"
+        mv -Tf "$stage/restore" "$base/current"
+        systemctl --user restart "${active[@]}"
+        exit 1
+    fi
+fi
+if [[ -n "$old" ]]; then ln -sfn "$old" "$base/previous"; fi
+trap - EXIT
 echo "Installed RustDesk SlateLink. Start it from your application menu."
 echo "For first-time setup, review the services before enabling them with systemctl --user enable --now slatelink-agent slatelink-kvm"

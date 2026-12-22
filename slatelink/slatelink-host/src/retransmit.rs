@@ -20,7 +20,9 @@ const MAX_PACKET: usize = 2048;
 const MAX_RETRANSMIT: u64 = 64;
 const NACK_QUEUE_CAPACITY: usize = 1024;
 /// Retransmitting packets older than this only adds stale traffic and delay.
-const MAX_AGE: Duration = Duration::from_millis(600);
+const AUDIO_MAX_AGE: Duration = Duration::from_millis(600);
+// Tablet recovery waits 100 ms after detecting a gap. Allow another 100 ms for transit and detection.
+const VIDEO_MAX_AGE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy)]
 struct NackJob {
@@ -36,6 +38,7 @@ struct Slot {
 }
 
 struct Cache {
+    max_age: Duration,
     dest: SocketAddr,
     socket: UdpSocket,
     slots: Mutex<Vec<Slot>>,
@@ -46,7 +49,7 @@ struct Cache {
 }
 
 impl Cache {
-    fn new(dest: SocketAddr, dscp: u8, slot_count: usize, name: &'static str) -> Result<Self> {
+    fn new(dest: SocketAddr, dscp: u8, slot_count: usize, max_age: Duration, name: &'static str) -> Result<Self> {
         let bind: SocketAddr = if dest.is_ipv4() {
             ([0, 0, 0, 0], 0).into()
         } else {
@@ -80,6 +83,7 @@ impl Cache {
             dest,
             socket,
             slots: Mutex::new(slots),
+            max_age,
             requests: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             missed: AtomicU64::new(0),
@@ -134,7 +138,7 @@ impl Cache {
                 let slot = &slots[seq as usize % count];
                 if slot.len >= 12
                     && slot.seq == seq
-                    && now.saturating_duration_since(slot.at) <= MAX_AGE
+                    && now.saturating_duration_since(slot.at) <= self.max_age
                 {
                     out.push(slot.data[..slot.len].to_vec());
                 } else {
@@ -294,7 +298,7 @@ impl std::fmt::Debug for RtpRetransmit {
 impl RtpRetransmit {
     pub fn new(dest: SocketAddr) -> Result<Self> {
         // Video-class DSCP (AF41), matching the GStreamer udpsink.
-        let cache = Arc::new(Cache::new(dest, 34, 2048, "video")?);
+        let cache = Arc::new(Cache::new(dest, 34, 2048, VIDEO_MAX_AGE, "video")?);
         let tx = spawn_nack_worker(cache.clone());
         Ok(Self { cache, tx })
     }
@@ -351,7 +355,7 @@ impl AudioRelay {
         recv.set_read_timeout(Some(Duration::from_millis(200)))?;
         let local_port = recv.local_addr()?.port();
         // Audio-class DSCP (EF / voice), matching the direct GStreamer audio udpsink.
-        let cache = Arc::new(Cache::new(dest, 46, 512, "audio")?);
+        let cache = Arc::new(Cache::new(dest, 46, 512, AUDIO_MAX_AGE, "audio")?);
         let tx = spawn_nack_worker(cache.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let forward_cache = cache.clone();

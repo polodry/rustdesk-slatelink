@@ -12,6 +12,7 @@ class FakeSession implements InvitationTransfer {
   int downloads = 0;
   String? path;
   bool reused = false;
+  bool stalledClose = false;
   void event(Map<String, String> e) => stream.add(jsonEncode(e));
   @override
   Stream<String> open(String id) {
@@ -38,6 +39,7 @@ class FakeSession implements InvitationTransfer {
   Future<void> close() async {
     closed = true;
     await stream.close();
+    if (stalledClose) await Completer<void>().future;
   }
 }
 
@@ -45,6 +47,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   for (final scenario in [
     'success',
+    'slow cleanup',
     'revoked',
     'wrong host',
     'insecure',
@@ -54,7 +57,7 @@ void main() {
     'USB'
   ]) {
     test('RustDesk enrollment $scenario', () async {
-      final api = FakeSession();
+      final api = FakeSession()..stalledClose = scenario == 'slow cleanup';
       if (scenario == 'wrong host') api.host = 'other';
       if (scenario == 'insecure') api.secure = false;
       if (scenario == 'relay') api.direct = false;
@@ -81,10 +84,11 @@ void main() {
         'rustdesk_id': '123 456 789',
         'pc_name': 'desk',
         'use_usb': scenario == 'USB'
-      }, () => live);
-      expect(result == 'paired', ['success', 'relay'].contains(scenario));
+      }, () => live).timeout(const Duration(seconds: 3));
+      expect(result == 'paired',
+          ['success', 'relay', 'slow cleanup'].contains(scenario));
       expect(calls.contains('commitRustDesk'),
-          ['success', 'relay'].contains(scenario));
+          ['success', 'relay', 'slow cleanup'].contains(scenario));
       expect(api.closed, scenario != 'USB');
       expect(api.reused, scenario != 'USB');
       expect(api.downloads,

@@ -692,6 +692,7 @@ async fn async_main(boosted: bool) -> Result<()> {
         tokio::spawn(run_audio_pipeline(audio_cfg, shutdown_rx.clone()));
     }
 
+    let mut mic_task = None;
     if cli.mic {
         let mic_cfg = MicConfig {
             port: cli.mic_port,
@@ -699,12 +700,11 @@ async fn async_main(boosted: bool) -> Result<()> {
             tablet_ip: cli.tablet_ip.parse().ok(),
         };
         let mic_shutdown = shutdown_rx.clone();
-        // Detached like audio; it removes the virtual microphone when it ends.
-        tokio::spawn(async move {
+        mic_task = Some(tokio::spawn(async move {
             if let Err(err) = run_mic(mic_cfg, mic_shutdown).await {
                 tracing::warn!(?err, "Tablet microphone unavailable");
             }
-        });
+        }));
     }
 
     let video_shutdown = shutdown_rx;
@@ -770,6 +770,9 @@ async fn async_main(boosted: bool) -> Result<()> {
         }
     };
 
+    if let Some(task) = mic_task {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+    }
     // Clean up on errors too: the GNOME session and the "running" state must not outlive us.
     if let Some(m) = &mutter {
         m.stop().await;

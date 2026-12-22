@@ -145,7 +145,9 @@ class _StreamDevicesState extends State<StreamDevices> {
         paired == null &&
         result['rustdesk_id'] != '' &&
         result['use_usb'] != true) {
-      await open(result, 'auto');
+      SlateStore.nextAuto = {...result, 'engine': 'auto'};
+      Navigator.pop(context);
+      widget.connect(result['rustdesk_id']);
     }
   }
 
@@ -158,40 +160,6 @@ class _StreamDevicesState extends State<StreamDevices> {
     }
     if (mounted) {
       await edit(pcs.where((p) => p['pc_name'] == host).firstOrNull, host);
-    }
-  }
-
-  Future<void> open(Config pc, String mode) async {
-    final id = (pc['rustdesk_id'] ?? '').toString().replaceAll(' ', '');
-    SlateStore.nextAuto = null;
-    if (mode == 'performance') {
-      final state =
-          await SlateStore.channel.invokeMethod<String>('prepare', pc);
-      if (!mounted) return;
-      if (state != 'ready' && id.isNotEmpty) {
-        // Keep a usable desktop even if the agent is missing or locked.
-        SlateStore.nextAuto = {...pc, 'engine': 'auto'};
-        Navigator.pop(context);
-        widget.connect(id);
-        return;
-      }
-      if (state != 'ready') {
-        status = switch (state) {
-          'locked' => 'PC locked. Use RustDesk to sign in.',
-          'unpaired' =>
-            'Add the RustDesk ID to pair automatically or choose Pair via USB.',
-          _ =>
-            'Could not verify the SlateLink agent. Check the address and transport or use RustDesk.'
-        };
-        return;
-      }
-      await SlateSettings.launch(context);
-      return;
-    }
-    if (mode == 'auto') SlateStore.nextAuto = {...pc, 'engine': 'auto'};
-    if (mounted) {
-      Navigator.pop(context);
-      widget.connect(id);
     }
   }
 
@@ -295,21 +263,190 @@ class _StreamDevicesState extends State<StreamDevices> {
                   pc['use_usb'] == true ? 'USB' : 'Wi-Fi'
                 ].join(' • ')),
               const SizedBox(height: 12),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                if (id.isNotEmpty)
-                  FilledButton(
-                      onPressed: () => run(() => open(pc, 'auto')),
-                      child: const Text('Auto • RustDesk sign-in')),
-                if (id.isNotEmpty)
-                  OutlinedButton(
-                      onPressed: () => run(() => open(pc, 'standard')),
-                      child: const Text('RustDesk • Compatibility')),
-                if (host.isNotEmpty)
-                  FilledButton.icon(
-                      onPressed: () => run(() => open(pc, 'performance')),
-                      icon: const Icon(Icons.bolt),
-                      label: const Text('SlateLink • Performance')),
-              ])
+              StreamActions(
+                  pc: pc,
+                  key: ObjectKey(pc),
+                  connect: (target) {
+                    Navigator.pop(context);
+                    widget.connect(target);
+                  })
             ])));
+  }
+}
+
+class StreamActions extends StatefulWidget {
+  const StreamActions({super.key, required this.pc, required this.connect});
+  final Config pc;
+  final ValueChanged<String> connect;
+  @override
+  State<StreamActions> createState() => _StreamActionsState();
+}
+
+class _StreamActionsState extends State<StreamActions> {
+  static bool opening = false;
+  bool busy = false;
+
+  String selected = 'auto';
+  String get identity => jsonEncode([
+        widget.pc['rustdesk_id'],
+        widget.pc['pc_name']?.toString().toLowerCase()
+      ]);
+
+  Future<Config> preferences() async {
+    try {
+      return await SlateStore.channel
+              .invokeMapMethod<String, dynamic>('read') ??
+          {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Config choices(Config prefs) {
+    try {
+      return jsonDecode(prefs['stream_modes'] ?? '{}') as Config;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    preferences().then((prefs) {
+      if (!mounted || busy) return;
+      final saved = choices(prefs)[identity];
+      if (const ['standard', 'performance', 'auto'].contains(saved)) {
+        setState(() => selected = saved);
+      }
+    });
+  }
+
+  Future<void> open(String mode) async {
+    if (opening) return;
+    opening = true;
+    setState(() => busy = true);
+    var pc = widget.pc;
+    final id = (pc['rustdesk_id'] ?? '').toString().replaceAll(' ', '');
+    bool current() =>
+        mounted &&
+        widget.pc['rustdesk_id'] == pc['rustdesk_id'] &&
+        widget.pc['pc_name'] == pc['pc_name'];
+    try {
+      SlateStore.nextAuto = null;
+      final prefs = await preferences();
+      if (!current()) return;
+      final modes = choices(prefs)..[identity] = mode;
+      try {
+        await SlateStore.channel
+            .invokeMethod<void>('save', {'stream_modes': jsonEncode(modes)});
+      } catch (_) {
+        // An unavailable preference store must not prevent a RustDesk connection.
+      }
+      if (!current()) return;
+      selected = mode;
+      if (mode != 'standard' && id.isNotEmpty && prefs['profiles'] is String) {
+        try {
+          final profile = savedPCs(prefs)
+              .where((p) =>
+                  p['rustdesk_id'] == id &&
+                  p['pc_name']?.toString().toLowerCase() ==
+                      pc['pc_name']?.toString().toLowerCase())
+              .firstOrNull;
+          pc = {...?profile, ...pc};
+        } on FormatException {
+          // Allow the user to connect even if an older profile is malformed.
+        }
+      }
+      if (mode == 'auto' &&
+          (pc['pc_name'] ?? '').isNotEmpty &&
+          pc['use_usb'] != true) {
+        // Android Auto accepts only a grant bound to this RustDesk ID and hostname.
+        String? state;
+        try {
+          state = await SlateStore.channel
+              .invokeMethod<String>('prepare', {...pc, 'engine': 'auto'});
+        } catch (_) {
+          // RustDesk can still reach a peer when local discovery is unavailable.
+        }
+        if (!current()) return;
+        if (state == 'ready') {
+          final ended = await SlateSettings.launch(context, fallback: true);
+          if (!current() || ended) return;
+          mode = 'standard';
+        }
+      }
+      if (mode == 'performance') {
+        String? state;
+        try {
+          state = await SlateStore.channel
+              .invokeMethod<String>('prepare', {...pc, 'engine': mode});
+        } catch (_) {
+          state = 'offline';
+        }
+        if (!current()) return;
+        if (state == 'ready') {
+          await SlateSettings.launch(context);
+          return;
+        }
+        final pair = state == 'unpaired' && pc['use_usb'] != true;
+        final reason = switch (state) {
+          'locked' => 'This PC is locked. Use RustDesk to sign in.',
+          'busy' => 'Another SlateLink session is running.',
+          'unpaired' => pair && id.isNotEmpty
+              ? 'Sign in with RustDesk to pair SlateLink.'
+              : 'Check USB pairing and the SlateLink agent.',
+          _ => 'Check the network and the SlateLink agent on this PC.'
+        };
+        final agreed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('SlateLink unavailable'),
+                    content: Text(reason),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Cancel')),
+                      if (id.isNotEmpty && state != 'busy')
+                        FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(
+                                pair ? 'Pair with RustDesk' : 'Use RustDesk'))
+                    ]));
+        if (!current() || agreed != true) return;
+        mode = pair ? 'auto' : 'standard';
+      }
+      if (mode == 'auto') SlateStore.nextAuto = {...pc, 'engine': 'auto'};
+      widget.connect(id);
+    } finally {
+      opening = false;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasId = (widget.pc['rustdesk_id'] ?? '').isNotEmpty;
+    return Row(children: [
+      for (final entry in {
+        if (hasId) 'auto': 'Auto',
+        if (hasId) 'standard': 'RustDesk',
+        'performance': 'SlateLink'
+      }.entries)
+        Expanded(child: Builder(builder: (context) {
+          final action = busy ? null : () => open(entry.key);
+          final label = FittedBox(child: Text(entry.value));
+          const padding = EdgeInsets.symmetric(horizontal: 2);
+          return selected == entry.key || !hasId
+              ? FilledButton(
+                  style: FilledButton.styleFrom(padding: padding),
+                  onPressed: action,
+                  child: label)
+              : TextButton(
+                  style: TextButton.styleFrom(padding: padding),
+                  onPressed: action,
+                  child: label);
+        }))
+    ]);
   }
 }

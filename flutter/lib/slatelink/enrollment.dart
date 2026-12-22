@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'store.dart';
 
@@ -45,6 +46,16 @@ class RustDeskEnrollment {
         try {
           if (event == 'close') return finish(false);
           final e = jsonDecode(event) as Map;
+          if (const [
+            'connection_ready',
+            'peer_info',
+            'job_error',
+            'job_done',
+            'confirm_override_file',
+            'msgbox'
+          ].contains(e['name'])) {
+            debugPrint("RustLink enrollment event: ${e['name']}");
+          }
           switch (e['name']) {
             case 'connection_ready':
               // RustDesk can select a relay even on the same Wi-Fi. The
@@ -91,8 +102,16 @@ class RustDeskEnrollment {
       return await Future.any([done.future, _cancel.future])
           .timeout(const Duration(seconds: 18), onTimeout: () => false);
     } finally {
-      await transfer.close();
-      await subscription?.cancel();
+      // Both cleanup operations can depend on native stream shutdown. Start
+      // both before waiting, and never stall a completed job on that handshake.
+      try {
+        await Future.wait<void>([
+          Future.sync(transfer.close),
+          if (subscription != null) Future.sync(subscription.cancel),
+        ]).timeout(const Duration(seconds: 1));
+      } catch (error) {
+        debugPrint('RustLink enrollment cleanup: ${error.runtimeType}');
+      }
     }
   }
 
@@ -110,18 +129,23 @@ class RustDeskEnrollment {
     try {
       dir = await (await temporaryDirectory()).createTemp('rustlink-');
       final target = '${dir.path}/invite';
-      if (!await _receive(id, host, target, allowed) || !allowed()) {
+      final received = await _receive(id, host, target, allowed);
+      debugPrint(
+          'RustLink enrollment transfer: $received, live: ${allowed()}, ticket file: ${await File(target).exists()}');
+      if (!received || !allowed()) {
         return 'unavailable';
       }
       final state = await SlateStore.channel.invokeMethod<String>(
           'verifyRustDesk', {...prefs, 'rustdesk_id': id, 'invite': target});
+      debugPrint('RustLink enrollment probe: $state');
       if (!allowed() || state != 'ready') {
         return state == 'locked' ? 'locked' : 'unavailable';
       }
       final ok = await SlateStore.channel.invokeMethod<bool>(
           'commitRustDesk', {'pc_name': host, 'rustdesk_id': id});
       return ok == true ? 'paired' : 'unavailable';
-    } catch (_) {
+    } catch (error) {
+      debugPrint('RustLink enrollment failed: ${error.runtimeType}');
       return 'unavailable';
     } finally {
       if (dir != null) {

@@ -38,6 +38,7 @@ pub struct MicConfig {
 /// The virtual microphone's two PulseAudio modules; unloaded on drop.
 struct VirtualMic {
     modules: Vec<String>,
+    route: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 fn pactl(args: &[&str]) -> Option<String> {
@@ -60,7 +61,8 @@ impl VirtualMic {
         // Creating them must not change the user's speakers or mic.
         let default_sink = pactl(&["get-default-sink"]).map(|s| s.trim().to_string());
         let default_source = pactl(&["get-default-source"]).map(|s| s.trim().to_string());
-        let mut mic = Self { modules: Vec::new() };
+        let mut mic = Self { modules: Vec::new(), route: Default::default() };
+        let route = mic.route.clone();
         let sink = pactl(&[
             "load-module",
             "module-null-sink",
@@ -88,7 +90,9 @@ impl VirtualMic {
             ("get-default-source", "set-default-source", SOURCE_NAME, default_source),
         ];
         let restore = move || {
+            let Ok(active) = route.lock() else { return };
             for (get, set, ours, before) in &before {
+                if *ours == SOURCE_NAME && active.is_some() { continue; }
                 let Some(before) = before.as_deref().filter(|b| !b.is_empty() && !b.starts_with(ours)) else {
                     continue;
                 };
@@ -146,20 +150,58 @@ pub fn player_args() -> Vec<String> {
     .collect()
 }
 
+// Keep pactl calls off the packet path. Never undo a manual source change.
+async fn follow_route(mut active: watch::Receiver<bool>, mic: VirtualMic) {
+    while active.changed().await.is_ok() {
+        let enabled = *active.borrow_and_update();
+        let route = mic.route.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(mut previous) = route.lock() else { return };
+            if enabled && previous.is_none() {
+                if let Some(current) = pactl(&["get-default-source"]) {
+                    let name = current.trim();
+                    if !name.is_empty() && !name.starts_with(SOURCE_NAME)
+                        && pactl(&["set-default-source", SOURCE_NAME]).is_some() {
+                        *previous = Some(name.to_owned());
+                    }
+                }
+            } else if !enabled {
+                restore_source(previous.take());
+            }
+        }).await;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(mut previous) = mic.route.lock() {
+            restore_source(previous.take());
+        }
+        drop(mic);
+    }).await;
+}
+
+fn restore_source(previous: Option<String>) {
+    if let Some(name) = previous {
+        if pactl(&["get-default-source"]).is_some_and(|s| s.trim() == SOURCE_NAME) {
+            let _ = pactl(&["set-default-source", &name]);
+        }
+    }
+}
+
 /// Runs until shutdown. Errors only if the virtual microphone can't be created.
 pub async fn run_mic(cfg: MicConfig, shutdown: watch::Receiver<bool>) -> Result<()> {
     let mic = tokio::task::spawn_blocking(VirtualMic::create).await??;
     info!(source = SOURCE_NAME, "Tablet microphone available on the PC as \"SlateLink Tablet Mic\"");
     let (tx, rx) = mpsc::channel::<Vec<u8>>(8);
     let player = tokio::spawn(player_loop(rx, shutdown.clone()));
+    let (active, activity) = watch::channel(false);
+    let router = tokio::spawn(follow_route(activity, mic));
     let result = if cfg.transport_usb {
-        recv_usb(cfg.port, tx, shutdown).await
+        recv_usb(cfg.port, active, tx, shutdown).await
     } else {
-        recv_udp(cfg.port, cfg.tablet_ip, tx, shutdown).await
+        recv_udp(cfg.port, cfg.tablet_ip, active, tx, shutdown).await
     };
     player.abort();
     let _ = player.await;
-    tokio::task::spawn_blocking(move || drop(mic)).await.ok();
+    let _ = router.await;
     result
 }
 
@@ -279,6 +321,7 @@ pub fn parse_datagram(buf: &[u8]) -> Option<(u32, &[u8])> {
 async fn recv_udp(
     port: u16,
     tablet_ip: Option<IpAddr>,
+    active: watch::Sender<bool>,
     tx: mpsc::Sender<Vec<u8>>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -297,6 +340,7 @@ async fn recv_udp(
                     let _ = socket.send_to(PUNCH, SocketAddr::new(ip, port)).await;
                 }
                 if receiving && seqs.last_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+                    active.send_replace(false);
                     receiving = false;
                     info!("Tablet microphone stopped");
                 }
@@ -309,6 +353,7 @@ async fn recv_udp(
                 let Some((seq, pcm)) = parse_datagram(&buf[..n]) else { continue };
                 let Some(fill) = seqs.accept(seq, Instant::now()) else { continue };
                 if !receiving {
+                    if tablet_ip.is_some() { active.send_replace(true); }
                     receiving = true;
                     info!(%from, "Tablet microphone streaming");
                 }
@@ -321,7 +366,7 @@ async fn recv_udp(
     }
 }
 
-async fn recv_usb(port: u16, tx: mpsc::Sender<Vec<u8>>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
+async fn recv_usb(port: u16, active: watch::Sender<bool>, tx: mpsc::Sender<Vec<u8>>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("microphone: TCP port {port} is in use"))?;
@@ -335,6 +380,7 @@ async fn recv_usb(port: u16, tx: mpsc::Sender<Vec<u8>>, mut shutdown: watch::Rec
                 // A new connection replaces the old one (the tablet reconnected).
                 if let Ok((s, _)) = accepted {
                     let _ = s.set_nodelay(true);
+                    active.send_replace(false);
                     conn = Some((s, false));
                     odd = None;
                 }
@@ -360,6 +406,7 @@ async fn recv_usb(port: u16, tx: mpsc::Sender<Vec<u8>>, mut shutdown: watch::Rec
                         if conn.as_ref().is_some_and(|c| c.1) {
                             info!("Tablet microphone stopped");
                         }
+                        active.send_replace(false);
                         conn = None;
                     }
                     UsbRead::Magic => {
@@ -377,6 +424,7 @@ async fn recv_usb(port: u16, tx: mpsc::Sender<Vec<u8>>, mut shutdown: watch::Rec
                             odd = chunk.pop();
                         }
                         if !chunk.is_empty() {
+                            if !*active.borrow() { active.send_replace(true); }
                             forward(&tx, chunk);
                         }
                     }

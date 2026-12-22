@@ -1,6 +1,4 @@
 import '../../slatelink/profiles.dart';
-import '../../slatelink/settings.dart';
-import '../../slatelink/store.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -55,40 +53,6 @@ class _PeerCardState extends State<_PeerCard>
   final double _tileRadius = 5;
   final double _borderWidth = 2;
 
-  bool _opening = false;
-
-  Future<void> _openStream(bool performance) async {
-    if (_opening) return;
-    final peer = widget.peer;
-    SlateStore.nextAuto = null;
-    if (!performance) {
-      widget.connect(context, peer.id);
-      return;
-    }
-    setState(() => _opening = true);
-    try {
-      final profiles = savedPCs(await SlateStore.read());
-      final saved = profiles.where((p) =>
-          p['rustdesk_id'] == peer.id &&
-          (p['pc_name'] ?? '').toString().toLowerCase() == peer.hostname.toLowerCase()).firstOrNull;
-      final pc = <String, dynamic>{
-        ...?saved, 'pc_name': peer.hostname, 'rustdesk_id': peer.id,
-      };
-      final state = await SlateStore.channel.invokeMethod<String>('prepare', pc);
-      if (!mounted || widget.peer.id != peer.id) return;
-      if (state == 'ready') {
-        await SlateSettings.launch(context);
-      } else {
-        SlateStore.nextAuto = {...pc, 'engine': 'auto'};
-        widget.connect(context, peer.id);
-      }
-    } catch (_) {
-      if (mounted) showToast('Could not start SlateLink. Try RustDesk.');
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-  }
-
   Widget _streamCard() {
     final peer = widget.peer;
     return Card(
@@ -106,16 +70,11 @@ class _PeerCardState extends State<_PeerCard>
           ])),
         const SizedBox(height: 6),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(children: [
-            Expanded(child: OutlinedButton(style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
-              onPressed: _opening ? null : () => _openStream(false),
-              child: const FittedBox(child: Text('RustDesk')))),
-            const SizedBox(width: 6),
-            Expanded(child: FilledButton(style: FilledButton.styleFrom(padding: EdgeInsets.zero),
-              onPressed: _opening ? null : () => _openStream(true),
-              child: _opening ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const FittedBox(child: Text('SlateLink')))),
-          ])),
+          child: StreamActions(
+            key: ValueKey((peer.id, peer.hostname)),
+            pc: {'rustdesk_id': peer.id, 'pc_name': peer.hostname},
+            connect: (id) => widget.connect(context, id),
+          )),
       ]),
     );
   }

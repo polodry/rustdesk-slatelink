@@ -45,7 +45,7 @@ internal class SlateBridge(private val activity: Activity) {
     private val flags = setOf("use_usb","aspect_fit","palm_rejection","touch_enabled","touchpad_mode",
         "forward_input","audio_enabled","mic_enabled","pc_auto","direct_mode","pin_app","clipboard",
         "block_gestures","game_mode","gamepad")
-    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine","profiles")
+    private val strings = setOf("host_ip","pc_name","pc_mode","rustdesk_id","engine","profiles","stream_modes")
 
     // Only the local ADB tunnel can return a new agent key. Never expose it to Dart.
     private fun pairUsb(): String = Socket().use { socket ->

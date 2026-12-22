@@ -225,6 +225,7 @@ class _SlateSettingsState extends State<SlateSettings> {
           toggle('aspect_borders', 'Preserve aspect ratio'),
         ]),
         SlateDevices(kvm: widget.kvm),
+        if (Platform.isLinux) const TrustedDevices(),
         group('Streaming', Icons.speed, [
           choice('transport', 'Connection', {'usb': 'USB-C', 'wifi': 'Wi-Fi'}),
           field('tablet_ip', 'Tablet IP address'),
@@ -382,5 +383,70 @@ class _SlateSettingsState extends State<SlateSettings> {
                   onPressed: saving || changes.isEmpty ? null : save,
                   child: const Text('Save')),
             ]))
+      ]));
+}
+
+class TrustedDevices extends StatefulWidget {
+  const TrustedDevices({super.key, this.request = SlateStore.trust});
+  final Future<Config> Function(Config) request;
+  @override
+  State<TrustedDevices> createState() => _TrustedDevicesState();
+}
+
+class _TrustedDevicesState extends State<TrustedDevices> {
+  List<String>? ids;
+  bool busy = false;
+  String? error;
+  Future<void> refresh([String? id]) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      if (id != null) await widget.request({'action': 'revoke', 'id': id});
+      final result = await widget.request({'action': 'list'});
+      ids = List<String>.from(result['devices']);
+    } catch (_) {
+      error = 'Could not verify access. Check the SlateLink agent and refresh.';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> revoke(String id) async {
+    final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Revoke SlateLink access?'),
+                content: Text(
+                    'Disconnect grant ${id.substring(0, 8)} from SlateLink. RustDesk credentials and USB pairing remain unchanged.'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Revoke access'))
+                ]));
+    if (mounted && confirm == true) await refresh(id);
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+          child: Column(children: [
+        TextButton.icon(
+            onPressed: busy ? null : () => refresh(),
+            icon: const Icon(Icons.shield_outlined),
+            label: Text(ids == null
+                ? 'Manage SlateLink access'
+                : 'Refresh SlateLink access')),
+        if (error != null) Text(error!),
+        if (ids?.isEmpty == true) const Text('No saved SlateLink grants'),
+        for (final id in ids ?? <String>[])
+          ListTile(
+              title: Text('Grant ${id.substring(0, 8)}'),
+              trailing: TextButton(
+                  onPressed: busy ? null : () => revoke(id),
+                  child: const Text('Revoke')))
       ]));
 }

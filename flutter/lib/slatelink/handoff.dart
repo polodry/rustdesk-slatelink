@@ -29,7 +29,7 @@ class SlateHandoff {
     if (_active) unawaited(SlateStore.channel.invokeMethod<void>('stop'));
   }
 
-  void start() => _later(1);
+  void start() => unawaited(_check());
   void _later(int seconds) {
     if (!_closed) _timer = Timer(Duration(seconds: seconds), _check);
   }
@@ -100,7 +100,7 @@ class SlateHandoff {
       }
       _misses = 0;
       if (++_ready < 2) {
-        _later(2);
+        _timer = Timer(const Duration(milliseconds: 150), _check);
         return;
       }
       if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {

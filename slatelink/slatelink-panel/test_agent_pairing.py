@@ -47,3 +47,27 @@ class Enrollment(unittest.TestCase):
         self.assertTrue(saved.authenticate(self.ident, sent.append, answer))
         old = answer(0)
         self.assertFalse(saved.authenticate(self.ident, sent.append, lambda _: old))
+
+    def test_revoke_denies_reconnect_even_after_restart(self):
+        self.assertTrue(self.probe().startswith("ready "))
+        self.assertTrue(self.pairs.revoke(self.ident))
+        self.assertEqual(self.probe(), "ERR unauthorized")
+        self.pairs = RustDeskPairs(self.dir, "desk")
+        self.assertFalse(self.pairs.authenticate(self.ident, self.fail, self.fail))
+
+    def test_local_management_lists_and_disconnects_only_revoked_device(self):
+        import socket
+        import threading
+        from types import SimpleNamespace
+        self.assertTrue(self.probe().startswith("ready "))
+        active, remote = socket.socketpair()
+        self.addCleanup(active.close)
+        self.addCleanup(remote.close)
+        remote.settimeout(1)
+        host = SimpleNamespace(lock=threading.RLock(), pairs=self.pairs,
+                               connections={active:self.ident}, owner=None, tablet_conn=None)
+        self.assertEqual(agent.manage_devices(host, {"action":"list"}),
+                         {"ok":True, "devices":[self.ident]})
+        self.assertTrue(agent.manage_devices(host, {"action":"revoke","id":self.ident})["ok"])
+        self.assertEqual(remote.recv(1), b"")
+        self.assertEqual(agent.manage_devices(host, {"action":"list"})["devices"], [])

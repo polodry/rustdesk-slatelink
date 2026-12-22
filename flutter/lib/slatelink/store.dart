@@ -8,9 +8,18 @@ typedef Config = Map<String, dynamic>;
 class SlateStore {
   // Single-use request from the device picker. Ordinary RustDesk sessions
   // never inherit a previously saved engine preference.
-  static Config? nextAuto;
+  static Config? _pending;
+  static Timer? _expiry;
+  static set nextAuto(Config? request) {
+    _expiry?.cancel();
+    _pending = request;
+    if (request != null) {
+      _expiry = Timer(const Duration(seconds: 30), () => _pending = null);
+    }
+  }
+
   static Config? takeAuto(String id) {
-    final request = nextAuto;
+    final request = _pending;
     nextAuto = null;
     return request != null && usePerformance(request, id) ? request : null;
   }
@@ -60,10 +69,13 @@ class SlateStore {
     }
   }
 
-  static Future<Config> kvm(Config request) async {
+  static Future<Config> kvm(Config request) => _local('slatelink-kvm', request);
+  static Future<Config> trust(Config request) =>
+      _local('rustlink-trust', request);
+
+  static Future<Config> _local(String name, Config request) async {
     const timeout = Duration(seconds: 2);
-    final path =
-        '${Platform.environment['XDG_RUNTIME_DIR']}/slatelink-kvm.sock';
+    final path = '${Platform.environment['XDG_RUNTIME_DIR']}/$name.sock';
     final socket = await Socket.connect(
         InternetAddress(path, type: InternetAddressType.unix), 0,
         timeout: timeout);
