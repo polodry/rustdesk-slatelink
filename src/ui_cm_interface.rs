@@ -1154,7 +1154,12 @@ async fn handle_fs(
                     send_raw(fs::new_error(id, error, file_num), tx);
                     return;
                 }
-                job.modify_time();
+                if let Err(err) = job.finish_upload_file() {
+                    let err = err.to_string();
+                    tx_log.map(|tx| tx.send(serialize_transfer_job(&job, false, false, &err)));
+                    send_raw(fs::new_error(id, err, file_num), tx);
+                    return;
+                }
                 send_raw(fs::new_done(id, file_num), tx);
                 tx_log.map(|tx| tx.send(serialize_transfer_job(&job, true, false, "")));
             }
@@ -1287,6 +1292,7 @@ async fn handle_fs(
             include_hidden,
             conn_id,
             overwrite_detection,
+            skip_unreadable,
             ..
         } => {
             start_read_job(
@@ -1300,6 +1306,9 @@ async fn handle_fs(
                 tx,
             )
             .await;
+            if let Some(job) = fs::get_job(id, read_jobs) {
+                job.skip_unreadable = skip_unreadable;
+            }
         }
         // Cancel an ongoing read job (file transfer from server to client).
         // Note: This only cancels jobs in `read_jobs`. It does NOT cancel `ReadAllFiles`
@@ -1494,8 +1503,22 @@ async fn handle_read_jobs_tick(
             continue;
         }
 
+        if job.skip_unreadable {
+            for (file_num, err) in job.skip_unreadable_files().await {
+                if let Err(e) = tx.send(Data::FileReadSkipped {
+                    id: job.id,
+                    file_num,
+                    err,
+                    conn_id,
+                }) {
+                    log::error!("error sending FileReadSkipped via IPC: {}", e);
+                }
+            }
+        }
         // Initialize data stream if needed (opens file, sends digest for overwrite detection)
         if let Err(err) = init_read_job_for_cm(job, tx, conn_id).await {
+            // The job leaves the list, so its row would never get a final state.
+            final_log = Some(serialize_transfer_job(job, false, false, &err.to_string()));
             if let Err(e) = tx.send(Data::FileReadError {
                 id: job.id,
                 file_num: job.file_num(),
@@ -1505,12 +1528,14 @@ async fn handle_read_jobs_tick(
                 log::error!("error sending FileReadError via IPC: {}", e);
             }
             finished.push(job.id);
-            continue;
+            // The caller forwards the log only on a tick that sent no block.
+            break;
         }
 
         // Read a block from the file
         match job.read().await {
             Err(err) => {
+                final_log = Some(serialize_transfer_job(job, false, false, &err.to_string()));
                 if let Err(e) = tx.send(Data::FileReadError {
                     id: job.id,
                     file_num: job.file_num(),
@@ -1924,6 +1949,7 @@ mod tests {
             conn_id: 0,
             overwrite_detection: false,
             pipelined: true,
+            skip_unreadable: false,
         }))
         .await?;
         assert!(matches!(
@@ -1958,6 +1984,118 @@ mod tests {
         assert_eq!(last["id"], 1);
         assert_eq!(last["finishedSize"], size);
         assert_eq!(last["done"], true);
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn folder_read_goes_on_past_a_file_it_cannot_open() -> ResultType<()> {
+        use hbb_common::timeout;
+        use parity_tokio_ipc::{dummy_endpoint, Endpoint};
+
+        #[derive(Clone)]
+        struct NoUi;
+        impl InvokeUiCM for NoUi {
+            fn add_connection(&self, _: &Client) {}
+            fn remove_connection(&self, _: i32, _: bool) {}
+            fn new_message(&self, _: i32, _: String) {}
+            fn change_theme(&self, _: String) {}
+            fn change_language(&self) {}
+            fn show_elevation(&self, _: bool) {}
+            fn update_voice_call_state(&self, _: &Client) {}
+            fn file_transfer_log(&self, _: &str, _: &str) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("rd_locked_{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        for name in ["a", "b", "c"] {
+            fs::write(dir.join(name), name)?;
+        }
+        // What a Windows profile's NTUSER.DAT looks like to the reader.
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("b"))?
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("b"), fs::Permissions::from_mode(0))?;
+            if fs::File::open(dir.join("b")).is_ok() {
+                // Running as root, which opens it anyway.
+                fs::remove_dir_all(&dir)?;
+                return Ok(());
+            }
+        }
+
+        let endpoint = dummy_endpoint();
+        let mut listener = Endpoint::new(endpoint.clone()).incoming()?;
+        let mut peer = ipc::ConnectionTmpl::new(Endpoint::connect(&endpoint).await?);
+        let stream = Connection::new(listener.next().await.unwrap()?);
+        #[cfg(unix)]
+        fs::remove_file(endpoint)?;
+        let task = tokio::spawn(IpcTaskRunner::ipc_task(
+            stream,
+            ConnectionManager { ui_handler: NoUi },
+        ));
+        peer.send(&Data::FS(ipc::FS::ReadFile {
+            path: dir.to_string_lossy().into_owned(),
+            id: 1,
+            file_num: 0,
+            include_hidden: false,
+            conn_id: 0,
+            overwrite_detection: false,
+            pipelined: true,
+            skip_unreadable: true,
+        }))
+        .await?;
+        let Some(Data::ReadJobInitResult {
+            result: Ok(listing),
+            ..
+        }) = peer.next_timeout(5000).await?
+        else {
+            panic!("the folder was not listed");
+        };
+        let names: Vec<_> = FileDirectory::parse_from_bytes(&listing)?
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+
+        let mut skipped = Vec::new();
+        let mut read = Vec::new();
+        loop {
+            match peer.next_timeout(5000).await? {
+                Some(Data::FileBlockFromCM { file_num, .. }) => {
+                    if !timeout(5000, peer.next_raw()).await??.is_empty() {
+                        read.push(names[file_num as usize].clone());
+                    }
+                    peer.send(&Data::FileBlockConsumed).await?;
+                }
+                Some(Data::FileReadSkipped { file_num, .. }) => {
+                    skipped.push(names[file_num as usize].clone());
+                }
+                Some(Data::FileReadDone { id: 1, .. }) => break,
+                other => panic!("the read stopped with {:?}", other),
+            }
+        }
+        peer.send(&Data::Close).await?;
+        timeout(5000, task).await??;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("b"), fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(windows)]
+        drop(_held);
+        fs::remove_dir_all(&dir)?;
+
+        read.sort();
+        assert_eq!(skipped, ["b"]);
+        assert_eq!(read, ["a", "c"]);
         Ok(())
     }
 
@@ -2025,5 +2163,113 @@ mod tests {
                 _ => panic!("unexpected data"),
             }
         });
+    }
+
+    // A directory sits where the uploaded file has to go, so it cannot be put in place.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn upload_ends_with_an_error_when_its_file_cannot_be_saved() {
+        let dest = std::env::temp_dir().join(format!("rd_cm_upload_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dest.join("a").join("keep")).unwrap();
+        let (tx, mut rx) = unbounded_channel();
+        let (tx_log, mut rx_log) = unbounded_channel();
+        let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
+        for msg in [
+            ipc::FS::NewWrite {
+                path: dest.to_string_lossy().into_owned(),
+                id: 1,
+                file_num: 0,
+                files: vec![("a".to_owned(), 0)],
+                overwrite_detection: false,
+                total_size: 1,
+                conn_id: 0,
+            },
+            ipc::FS::WriteBlock {
+                id: 1,
+                file_num: 0,
+                data: b"a".to_vec().into(),
+                compressed: false,
+            },
+            ipc::FS::WriteDone { id: 1, file_num: 0 },
+        ] {
+            handle_fs(msg, &mut write_jobs, &mut read_jobs, &tx, Some(&tx_log), 0).await;
+        }
+        let _ = fs::remove_dir_all(&dest);
+
+        let Ok(Data::RawMessage(bytes)) = rx.try_recv() else {
+            panic!("no reply");
+        };
+        let reply = Message::parse_from_bytes(&bytes).unwrap();
+        let response = reply.file_response();
+        assert!(!response.has_done());
+        assert!(response.error().error.starts_with("Failed to save "));
+        let log: serde_json::Value = serde_json::from_str(&rx_log.try_recv().unwrap()).unwrap();
+        assert_eq!(log["done"], false);
+        assert!(log["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Failed to save "));
+        // A later Done or success entry would replace the error on both sides.
+        assert!(rx.try_recv().is_err());
+        assert!(rx_log.try_recv().is_err());
+    }
+
+    // After the listing, a file of job 1 is replaced by a directory (it fails to read on unix and
+    // to open on Windows) and the first file of job 2 is removed, so it fails to open.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn failed_read_job_gets_a_final_log() {
+        use base::fs::{DataSource, JobType, TransferJob};
+
+        let root = std::env::temp_dir().join(format!("rd_cm_read_error_{}", uuid::Uuid::new_v4()));
+        let mut jobs = Vec::new();
+        for (id, dir) in [(1, "one"), (2, "two"), (3, "three")] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            for name in ["a", "b", "c"] {
+                fs::write(root.join(dir).join(name), name).unwrap();
+            }
+            let source = DataSource::FilePath(root.join(dir));
+            jobs.push(
+                TransferJob::new_read(
+                    id,
+                    JobType::Generic,
+                    String::new(),
+                    source,
+                    0,
+                    true,
+                    false,
+                    false,
+                )
+                .unwrap(),
+            );
+        }
+        let unreadable = root.join("one").join(&jobs[0].files()[1].name);
+        fs::remove_file(&unreadable).unwrap();
+        fs::create_dir(&unreadable).unwrap();
+        fs::remove_file(root.join("two").join(&jobs[1].files()[0].name)).unwrap();
+
+        let (tx, _rx) = unbounded_channel();
+        let mut logged = Vec::new();
+        for _ in 0..50 {
+            let (sent, final_log) = handle_read_jobs_tick(&mut jobs, &tx, 0).await;
+            if let Some(log) = final_log {
+                // The IPC loop forwards a final log only on a tick that sent no block.
+                assert!(!sent);
+                let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+                let error = log["error"].as_str().unwrap_or_default();
+                // As the host's transfer list (cm_file_model.dart) shows the entry.
+                let state = if log["done"] == true {
+                    "done"
+                } else if log["cancel"] == false && !error.is_empty() {
+                    "failed"
+                } else {
+                    "unfinished"
+                };
+                logged.push((log["id"].as_i64().unwrap(), state));
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+        assert!(jobs.is_empty());
+        assert_eq!(logged, [(1, "failed"), (2, "failed"), (3, "done")]);
     }
 }
