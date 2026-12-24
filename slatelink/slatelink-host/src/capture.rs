@@ -987,11 +987,19 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
     args.push("do-timestamp=true".to_string());
     let virtual_caps = cfg.portal_virtual_monitor().then(|| {
         // The portal's virtual monitor takes the size the stream asks for: ask for the tablet's.
-        let memory = if cfg.gpu_zero_copy { "(memory:DMABuf)" } else { "" };
         // GNOME makes its virtual monitor's refresh match the stream's maximum frame rate
         // (default 60 Hz): ask for the full rate.
         let rate = if cfg.desktop == Desktop::Gnome { format!(",max-framerate={fps}/1") } else { String::new() };
-        format!("video/x-raw{},width={},height={}{}", memory, cfg.width, cfg.height, rate)
+        if cfg.gpu_zero_copy {
+            // Prefer zero-copy DMA-BUF, but allow SystemMemory (MemFd) fallback when Mutter/NVIDIA
+            // rejects DMA-BUF modifiers during PipeWire negotiation ("no more input formats").
+            format!(
+                "video/x-raw(memory:DMABuf),width={},height={}{};video/x-raw,width={},height={}{}",
+                cfg.width, cfg.height, rate, cfg.width, cfg.height, rate
+            )
+        } else {
+            format!("video/x-raw,width={},height={}{}", cfg.width, cfg.height, rate)
+        }
     });
     // Re-send the last frame only when the screen is really idle: 1.5 frame intervals. At or
     // below one interval (e.g. 16 ms against GNOME's 16.68 ms at 59.95 Hz) the keepalive fires
@@ -1004,10 +1012,11 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
         // On a physical display Mutter already follows vblank. A second interval
         // check can skip a refresh on small scheduling jitter. Negotiate variable
         // timing and leave the upper bound to videorate below.
+        // Keep SystemMemory as fallback after DMA-BUF so Mutter/PipeWire fallback to MemFd works.
         let caps = if cfg.desktop == Desktop::Gnome {
-            "video/x-raw(memory:DMABuf),max-framerate=0/1"
+            "video/x-raw(memory:DMABuf),max-framerate=0/1;video/x-raw,max-framerate=0/1"
         } else {
-            "video/x-raw(memory:DMABuf)"
+            "video/x-raw(memory:DMABuf);video/x-raw"
         };
         args.extend(["!".into(), caps.into()]);
     }
@@ -1779,5 +1788,49 @@ Monitor DP-1 (ID 1):
         let mon = parse_primary_monitor_geometry(plain).expect("should pick DP-1");
         assert_eq!(mon.name, "DP-1");
         assert_eq!((mon.x, mon.y, mon.logical_w, mon.logical_h), (0, 0, 1920, 1080));
+    }
+
+    fn gnome_nvenc_cfg(virtual_monitor: bool) -> CaptureConfig {
+        CaptureConfig {
+            width: 1920,
+            height: 1200,
+            refresh_hz: 60,
+            bitrate_kbps: 9000,
+            video_port: 7420,
+            target_host: "192.168.100.15".into(),
+            transport_usb: false,
+            encoder: EncoderBackend::Nvenc,
+            compositor_gpu: GpuVendor::Nvidia,
+            hyprland_output: "SLATELINK-1".into(),
+            create_headless: virtual_monitor,
+            monitor_position: MonitorPosition::Auto,
+            monitor_scale: 1.0,
+            mirror_of: None,
+            tablet_output: None,
+            aspect_borders: true,
+            pen_only: false,
+            node_id_override: Some(75),
+            reset_portal_token: false,
+            desktop: Desktop::Gnome,
+            gpu_zero_copy: true,
+            game_mode: false,
+        }
+    }
+
+    #[test]
+    fn gnome_gpu_zero_copy_keeps_dmabuf_first_with_system_memory_fallback() {
+        let target = PipeWireTarget { fd: None, node_id: 75, pipewire_serial: None };
+
+        let mirror_args = build_gst_args_for(&gnome_nvenc_cfg(false), &target, true);
+        assert!(
+            mirror_args.iter().any(|a| a == "video/x-raw(memory:DMABuf),max-framerate=0/1;video/x-raw,max-framerate=0/1"),
+            "expected DMABuf-preferred caps with SystemMemory fallback, got: {mirror_args:?}"
+        );
+
+        let virtual_args = build_gst_args_for(&gnome_nvenc_cfg(true), &target, true);
+        assert!(
+            virtual_args.iter().any(|a| a == "video/x-raw(memory:DMABuf),width=1920,height=1200,max-framerate=60/1;video/x-raw,width=1920,height=1200,max-framerate=60/1"),
+            "expected virtual DMABuf-preferred caps with SystemMemory fallback, got: {virtual_args:?}"
+        );
     }
 }

@@ -500,7 +500,10 @@ fn gnome_extend_asks_the_portal_for_a_tablet_sized_virtual_monitor() {
     assert!(args.contains("nvh265enc"));
     cfg.gpu_zero_copy = true;
     let zc = build_gst_args(&cfg, &target).join(" ");
-    assert!(zc.contains("! video/x-raw(memory:DMABuf),width=2560,height=1600,max-framerate=60/1 !"), "{zc}");
+    assert!(
+        zc.contains("! video/x-raw(memory:DMABuf),width=2560,height=1600,max-framerate=60/1;video/x-raw,width=2560,height=1600,max-framerate=60/1 !"),
+        "{zc}"
+    );
     assert!(
         zc.contains("! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=NV12,colorimetry=bt709 ! nvh265enc")
             && !zc.contains("cudaupload"),
