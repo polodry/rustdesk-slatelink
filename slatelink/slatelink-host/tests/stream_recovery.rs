@@ -9,7 +9,7 @@ fn a_late_video_retry_does_not_send_obsolete_data_ahead_of_fresh_packets() {
     let mut packet = [0u8; 32];
     packet[3] = 1;
     video.insert(1, &packet);
-    thread::sleep(Duration::from_millis(250));
+    thread::sleep(Duration::from_millis(500));
     packet[3] = 2;
     video.insert(2, &packet);
     video.retransmit(1, 3);

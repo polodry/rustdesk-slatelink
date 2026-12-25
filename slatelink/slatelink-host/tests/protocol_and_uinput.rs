@@ -179,7 +179,8 @@ fn gstreamer_pipeline_builder_targets_portal_fd_and_expected_encoder() {
     assert!(wifi_args.contains("path=42"));
     assert!(wifi_args.contains("nvh265enc aud=true"));
     assert!(wifi_args.contains("rtph265pay config-interval=1 mtu=1400"));
-    assert!(wifi_args.contains("udpsink name=sl_udpsink host=192.168.1.50 port=7420 sync=false async=false buffer-size=524288 qos-dscp=34"));
+    assert!(wifi_args.contains("vbv-buffer-size=800")); // 3 frames of 32 Mbit/s at 120 fps on Wi-Fi
+    assert!(wifi_args.contains("udpsink name=sl_udpsink host=192.168.1.50 port=7420 sync=false async=false buffer-size=65536 qos-dscp=34"));
 }
 
 #[test]

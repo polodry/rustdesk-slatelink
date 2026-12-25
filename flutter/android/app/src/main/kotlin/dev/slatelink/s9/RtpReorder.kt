@@ -13,15 +13,17 @@ package dev.slatelink.s9
  */
 class RtpReorder(
     private val slots: Int = 256,
-    private val waitNs: Long = 3_000_000L, // reorder grace before asking for a retransmit
-    private val recoverNs: Long = 100_000_000L, // how long a gap may wait for retransmitted packets
-    private val retryNs: Long = 20_000_000L, // repeat NACK if the request or reply was lost
+    private val waitNs: Long = 5_000_000L, // reorder grace before asking for a retransmit
+    private val recoverNs: Long = 150_000_000L, // how long a gap may wait for retransmitted packets
+    private val retryNs: Long = 45_000_000L, // repeat NACK only after a Wi-Fi RTT has elapsed
+    private val maxNackMissing: Int = MAX_DISTANCE, // above this, flush instead of NACK-storming
     private val nanoTime: () -> Long = System::nanoTime,
     private val deliver: (buf: ByteArray, len: Int) -> Unit,
     private val onMissing: ((baseSeq: Int, bits: Long) -> Unit)? = null,
 ) {
     init {
         require(slots > 0) { "slots must be positive" }
+        require(maxNackMissing > 0) { "maxNackMissing must be positive" }
     }
 
     private val held = Array(slots) { ByteArray(MAX_PACKET) }
@@ -227,6 +229,14 @@ class RtpReorder(
         }
     }
 
+    private fun missingCount(startSeq: Int, count: Int): Int {
+        var missing = 0
+        for (i in 0 until count) {
+            if (slotOf((startSeq + i) and 0xFFFF) < 0) missing++
+        }
+        return missing
+    }
+
     private fun maybeNack(now: Long) {
         val cb = onMissing ?: return
         val maxDist = maxHeldDist()
@@ -241,6 +251,17 @@ class RtpReorder(
             now - lastNackNs >= retryNs
         }
         if (dueFull) {
+            if (missingCount(base, maxDist - 1) > maxNackMissing) {
+                // Catastrophic dropout: retransmitting dozens of packets floods a congested Wi-Fi
+                // link worse than a single fresh keyframe (or audio concealment). Flush the
+                // unrecoverable head gap(s) immediately instead of stalling for recoverNs.
+                while (heldCount > 0) {
+                    val md = maxHeldDist()
+                    if (md <= 1 || missingCount((lastSeq + 1) and 0xFFFF, md - 1) <= maxNackMissing) break
+                    flushOneGap()
+                }
+                return
+            }
             lastNackNs = now
             nackedUntilSeq = highSeq
             hasNewGap = false
@@ -251,10 +272,12 @@ class RtpReorder(
         // Between retries, NACK newly discovered gaps beyond `nackedUntilSeq` once their own
         // reorder grace (`waitNs`) has elapsed, without re-NACKing older gaps early.
         if (nackedUntilSeq >= 0 && hasNewGap && now - newGapSinceNs >= waitNs) {
-            val extraCount = (highSeq - nackedUntilSeq) and 0xFFFF
-            if (extraCount in 1..MAX_DISTANCE) {
-                emitNacks(cb, nackedUntilSeq, extraCount)
-                nackedUntilSeq = highSeq
+            if (missingCount(base, maxDist - 1) <= maxNackMissing) {
+                val extraCount = (highSeq - nackedUntilSeq) and 0xFFFF
+                if (extraCount in 1..MAX_DISTANCE) {
+                    emitNacks(cb, nackedUntilSeq, extraCount)
+                    nackedUntilSeq = highSeq
+                }
             }
             hasNewGap = false
         }

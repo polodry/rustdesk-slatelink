@@ -1048,12 +1048,17 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
     // GstForceKeyUnit, so periodic IDR bursts only need to be a 2 s safety net. The child
     // process can't take requests, so it keeps one keyframe per second.
     let gop = if keyframe_on_request { fps * 2 } else { fps };
-    // Rate-control buffer for every encoder: ~4 frames' worth of bits. Tight enough that a
-    // keyframe doesn't arrive as one huge burst, loose enough that it isn't starved into blocks.
     // Rate-control buffer = the most bits one frame (a keyframe) may take. Game mode: 2 frames'
-    // worth (keyframes arrive in one quick burst, but look blocky for a moment). Normal: 8 frames
-    // (clean keyframes; at Wi-Fi link speed still only a few ms to send).
-    let vbv_kbits = (cfg.bitrate_kbps * if cfg.game_mode { 2 } else { 8 } / fps).max(1);
+    // worth (keyframes arrive in one quick burst). Wi-Fi normal: 3 frames (keeps keyframes sharp
+    // while avoiding 100+ packet unpaced bursts that saturate 2.4 GHz Wi-Fi). USB normal: 8 frames.
+    let vbv_frames = if cfg.game_mode {
+        2
+    } else if cfg.transport_usb {
+        8
+    } else {
+        3
+    };
+    let vbv_kbits = (cfg.bitrate_kbps * vbv_frames / fps).max(1);
     let game = cfg.game_mode;
     // Intel iHD: measured on this Raptor Lake iGPU, only TU 7 (fastest) sustains 2560x1600 at
     // high frame rates; slower presets cap out around 60-100 fps. Override for experiments.
@@ -1243,10 +1248,10 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
             format!("port={}", cfg.video_port),
             "sync=false".into(),
             "async=false".into(),
-            // Bound queued stale video after a Wi-Fi stall: ~0.45 s at normal bitrate. (The old
-            // 2 MB buffer allowed ~1.5 s+ of latency to build up; 512 KB still absorbs a keyframe
-            // burst and keeps loss recovery bounded.)
-            format!("buffer-size={}", if cfg.game_mode { 262_144 } else { 524_288 }),
+            // Bound queued stale video on Wi-Fi: Linux doubles SO_SNDBUF, so 64 KB asks for 128 KB
+            // (~110 ms at 9 Mbit/s). A 512 KB request became a 1 MB (~930 ms) queue that caused
+            // packets to age past VIDEO_MAX_AGE before the tablet's NACK could reach the host.
+            format!("buffer-size={}", if cfg.game_mode { 49_152 } else { 65_536 }),
             "qos-dscp=34".into(), // AF41 (AC_VI): keeps audio/input EF (AC_VO) higher priority
         ]);
     }
@@ -1454,7 +1459,13 @@ pub async fn run_video_pipeline_with_control(
     }
 
     let mut restarts: u32 = 0;
-    const KEYFRAME_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(120);
+    // On Wi-Fi, cap forced IDRs to at most one per 400 ms so repeated packet drops cannot trigger
+    // back-to-back keyframe storms that saturate the link; USB keeps fast 120 ms recovery.
+    let keyframe_min_gap = if cfg.transport_usb {
+        std::time::Duration::from_millis(120)
+    } else {
+        std::time::Duration::from_millis(400)
+    };
     let mut last_forced_idr: Option<std::time::Instant> = None;
     let result: Result<()> = loop {
         let raw_fd = lease.as_ref().map(|portal| portal.pw_fd.as_raw_fd());
@@ -1581,7 +1592,7 @@ pub async fn run_video_pipeline_with_control(
                     // repeats already in flight don't queue IDRs back to back, while a lost IDR
                     // is replaced on the next repeat instead of a quarter second later.
                     let now = std::time::Instant::now();
-                    if last_forced_idr.is_none_or(|t| now.duration_since(t) >= KEYFRAME_MIN_GAP) {
+                    if last_forced_idr.is_none_or(|t| now.duration_since(t) >= keyframe_min_gap) {
                         if let ActivePipeline::InProcess { ref pipeline, .. } = active {
                             pipeline.request_keyframe();
                             last_forced_idr = Some(now);

@@ -216,12 +216,12 @@ class AudioReceiver(
         // handlePacket(), which conceals it cleanly.
         val reorder = RtpReorder(
             slots = 128,
-            waitNs = 2_000_000L,
-            // The playout ring holds at least 30 ms in normal mode: waiting longer than the
-            // jitter buffer for a retransmit would itself cause an underrun. Recover fast or
-            // fall back to smooth concealment well before playback catches up.
-            recoverNs = 22_000_000L,
-            retryNs = 8_000_000L,
+            waitNs = 4_000_000L,
+            // Allow one Wi-Fi RTT for recovery (at most one retry at 25 ms) without spamming
+            // AC_VO NACKs every 8 ms; larger bursts (>12 packets = 48 ms) conceal/resync cleanly.
+            recoverNs = 35_000_000L,
+            retryNs = 25_000_000L,
+            maxNackMissing = 12,
             deliver = { data, length -> handlePacket(data, length) },
             onMissing = { base, bits -> onNack?.invoke(base, bits) },
         )

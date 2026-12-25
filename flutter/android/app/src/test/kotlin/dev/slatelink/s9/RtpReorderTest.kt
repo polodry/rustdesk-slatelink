@@ -460,6 +460,42 @@ private fun testStress10kPacketsAndMalformedLengths() {
     check(deliveredCount >= 9_900) { "too few packets delivered in stress test: $deliveredCount" }
 }
 
+private fun testExcessiveMissingSkipsNackStormAndFlushesEarly() {
+    var nowNs = 0L
+    val delivered = ArrayList<Int>()
+    val nacks = ArrayList<Pair<Int, Long>>()
+    val reorder = RtpReorder(
+        slots = 256,
+        waitNs = ms(5),
+        recoverNs = ms(150),
+        retryNs = ms(45),
+        maxNackMissing = 48,
+        nanoTime = { nowNs },
+        deliver = { buf, _ -> delivered.add(RtpReorder.seqOf(buf)) },
+        onMissing = { base, bits -> nacks.add(base to bits) },
+    )
+
+    // Case 1: 60 missing packets (> 48) should NOT emit a NACK storm; flush immediately at waitNs.
+    reorder.push(rtpPacket(100), 16)
+    reorder.push(rtpPacket(161), 16) // 101..160 missing (60 packets)
+    nowNs = ms(5)
+    reorder.flushExpired()
+    check(nacks.isEmpty()) { "expected 0 NACKs for 60-packet blackout, got $nacks" }
+    check(delivered == listOf(100, 161)) { "expected immediate flush on blackout, got $delivered" }
+    check(!reorder.hasHeld())
+
+    // Case 2: Only 5 packets missing (162..166), even with 70 subsequent packets held (167..236),
+    // has missingCount = 5 <= 48, so it MUST NACK 162..166 and recover cleanly.
+    nowNs = ms(10)
+    for (s in 167..236) reorder.push(rtpPacket(s), 16)
+    nowNs = ms(15)
+    reorder.flushExpired()
+    check(nackSeqs(nacks) == (162..166).toList()) { "expected NACK for 162..166, got ${nackSeqs(nacks)}" }
+    for (s in 162..166) reorder.push(rtpPacket(s), 16)
+    check(delivered.size == 2 + 75 && delivered.last() == 236) { "expected full recovery: size=${delivered.size}" }
+    check(!reorder.hasHeld())
+}
+
 fun main() {
     testConsecutiveGapGetsFullRecoveryWindow()
     testExpiredHeadGapPreservesNewerGap()
@@ -473,5 +509,6 @@ fun main() {
     testBufferFullFlushesOnlyOldestGap()
     testMultiChunkNackOver64Packets()
     testStress10kPacketsAndMalformedLengths()
-    println("RtpReorderTest: all 12 tests passed")
+    testExcessiveMissingSkipsNackStormAndFlushesEarly()
+    println("RtpReorderTest: all 13 tests passed")
 }

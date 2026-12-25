@@ -21,8 +21,12 @@ const MAX_RETRANSMIT: u64 = 64;
 const NACK_QUEUE_CAPACITY: usize = 1024;
 /// Retransmitting packets older than this only adds stale traffic and delay.
 const AUDIO_MAX_AGE: Duration = Duration::from_millis(600);
-// Tablet recovery waits 100 ms after detecting a gap. Allow another 100 ms for transit and detection.
-const VIDEO_MAX_AGE: Duration = Duration::from_millis(200);
+/// Allow for Wi-Fi TX queueing + RTT + tablet recovery window so NACKs on brief stalls still hit.
+const VIDEO_MAX_AGE: Duration = Duration::from_millis(450);
+/// Minimum interval between retransmitting the exact same sequence number, preventing duplicate
+/// NACK storms when Wi-Fi RTT exceeds the client's retry interval.
+const VIDEO_RESEND_COOLDOWN: Duration = Duration::from_millis(35);
+const AUDIO_RESEND_COOLDOWN: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy)]
 struct NackJob {
@@ -34,22 +38,34 @@ struct Slot {
     seq: u16,
     len: usize,
     at: Instant,
+    last_resent: Option<Instant>,
     data: Vec<u8>,
 }
 
 struct Cache {
     max_age: Duration,
+    resend_cooldown: Duration,
     dest: SocketAddr,
     socket: UdpSocket,
     slots: Mutex<Vec<Slot>>,
     requests: AtomicU64,
     sent: AtomicU64,
-    missed: AtomicU64,
+    missed_untracked: AtomicU64,
+    missed_expired: AtomicU64,
+    deduped: AtomicU64,
+    send_errors: AtomicU64,
     name: &'static str,
 }
 
 impl Cache {
-    fn new(dest: SocketAddr, dscp: u8, slot_count: usize, max_age: Duration, name: &'static str) -> Result<Self> {
+    fn new(
+        dest: SocketAddr,
+        dscp: u8,
+        slot_count: usize,
+        max_age: Duration,
+        resend_cooldown: Duration,
+        name: &'static str,
+    ) -> Result<Self> {
         let bind: SocketAddr = if dest.is_ipv4() {
             ([0, 0, 0, 0], 0).into()
         } else {
@@ -77,16 +93,26 @@ impl Cache {
             );
         }
         let slots = (0..slot_count)
-            .map(|_| Slot { seq: 0, len: 0, at: Instant::now(), data: Vec::with_capacity(1600) })
+            .map(|_| Slot {
+                seq: 0,
+                len: 0,
+                at: Instant::now(),
+                last_resent: None,
+                data: Vec::with_capacity(1600),
+            })
             .collect();
         Ok(Self {
             dest,
             socket,
             slots: Mutex::new(slots),
             max_age,
+            resend_cooldown,
             requests: AtomicU64::new(0),
             sent: AtomicU64::new(0),
-            missed: AtomicU64::new(0),
+            missed_untracked: AtomicU64::new(0),
+            missed_expired: AtomicU64::new(0),
+            deduped: AtomicU64::new(0),
+            send_errors: AtomicU64::new(0),
             name,
         })
     }
@@ -95,6 +121,7 @@ impl Cache {
         if let Ok(mut slots) = self.slots.lock() {
             for slot in slots.iter_mut() {
                 slot.len = 0;
+                slot.last_resent = None;
             }
         }
     }
@@ -112,6 +139,7 @@ impl Cache {
             slot.seq = seq;
             slot.len = packet.len();
             slot.at = Instant::now();
+            slot.last_resent = None;
             slot.data.clear();
             slot.data.extend_from_slice(packet);
         }
@@ -123,42 +151,67 @@ impl Cache {
         }
         let now = Instant::now();
         let packets: Vec<Vec<u8>> = {
-            let Ok(slots) = self.slots.lock() else { return };
+            let Ok(mut slots) = self.slots.lock() else { return };
             let count = slots.len();
             if count == 0 {
                 return;
             }
             let mut out = Vec::with_capacity(bits.count_ones() as usize);
-            let mut missed = 0u64;
+            let mut missed_untracked = 0u64;
+            let mut missed_expired = 0u64;
+            let mut deduped = 0u64;
             for i in 0..MAX_RETRANSMIT {
                 if bits & (1u64 << i) == 0 {
                     continue;
                 }
                 let seq = base_seq.wrapping_add(i as u16);
-                let slot = &slots[seq as usize % count];
-                if slot.len >= 12
-                    && slot.seq == seq
-                    && now.saturating_duration_since(slot.at) <= self.max_age
+                let slot = &mut slots[seq as usize % count];
+                if slot.len < 12 || slot.seq != seq {
+                    missed_untracked += 1;
+                } else if now.saturating_duration_since(slot.at) > self.max_age {
+                    missed_expired += 1;
+                } else if slot
+                    .last_resent
+                    .is_some_and(|t| now.saturating_duration_since(t) < self.resend_cooldown)
                 {
-                    out.push(slot.data[..slot.len].to_vec());
+                    deduped += 1;
                 } else {
-                    missed += 1;
+                    slot.last_resent = Some(now);
+                    out.push(slot.data[..slot.len].to_vec());
                 }
             }
-            if missed > 0 {
-                self.missed.fetch_add(missed, Ordering::Relaxed);
+            if missed_untracked > 0 {
+                self.missed_untracked.fetch_add(missed_untracked, Ordering::Relaxed);
+            }
+            if missed_expired > 0 {
+                self.missed_expired.fetch_add(missed_expired, Ordering::Relaxed);
+            }
+            if deduped > 0 {
+                self.deduped.fetch_add(deduped, Ordering::Relaxed);
             }
             out
         };
         let requests = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
         let mut sent = 0u64;
+        let mut send_err = 0u64;
         for packet in packets {
             if self.socket.send_to(&packet, self.dest).is_ok() {
                 sent += 1;
+            } else {
+                send_err += 1;
+                // Kernel/Wi-Fi TX queue is full; stop hammering it with the rest of this batch.
+                break;
             }
         }
         let total_sent = self.sent.fetch_add(sent, Ordering::Relaxed) + sent;
-        let total_missed = self.missed.load(Ordering::Relaxed);
+        let total_send_err = if send_err > 0 {
+            self.send_errors.fetch_add(send_err, Ordering::Relaxed) + send_err
+        } else {
+            self.send_errors.load(Ordering::Relaxed)
+        };
+        let total_untracked = self.missed_untracked.load(Ordering::Relaxed);
+        let total_expired = self.missed_expired.load(Ordering::Relaxed);
+        let total_deduped = self.deduped.load(Ordering::Relaxed);
         debug!(
             stream = self.name,
             base_seq,
@@ -171,7 +224,11 @@ impl Cache {
                 stream = self.name,
                 requests,
                 sent = total_sent,
-                missed = total_missed,
+                missed = total_untracked + total_expired,
+                missed_untracked = total_untracked,
+                missed_expired = total_expired,
+                deduped = total_deduped,
+                send_errors = total_send_err,
                 "RTP loss recovery answered NACKs from the packet cache"
             );
         }
@@ -181,9 +238,31 @@ impl Cache {
         (
             self.requests.load(Ordering::Relaxed),
             self.sent.load(Ordering::Relaxed),
-            self.missed.load(Ordering::Relaxed),
+            self.missed_untracked.load(Ordering::Relaxed)
+                + self.missed_expired.load(Ordering::Relaxed),
         )
     }
+
+    fn detailed_stats(&self) -> RetransmitStats {
+        RetransmitStats {
+            requests: self.requests.load(Ordering::Relaxed),
+            sent: self.sent.load(Ordering::Relaxed),
+            missed_untracked: self.missed_untracked.load(Ordering::Relaxed),
+            missed_expired: self.missed_expired.load(Ordering::Relaxed),
+            deduped: self.deduped.load(Ordering::Relaxed),
+            send_errors: self.send_errors.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetransmitStats {
+    pub requests: u64,
+    pub sent: u64,
+    pub missed_untracked: u64,
+    pub missed_expired: u64,
+    pub deduped: u64,
+    pub send_errors: u64,
 }
 
 struct NackQueueState {
@@ -302,7 +381,14 @@ impl std::fmt::Debug for RtpRetransmit {
 impl RtpRetransmit {
     pub fn new(dest: SocketAddr) -> Result<Self> {
         // Video-class DSCP (AF41), matching the GStreamer udpsink.
-        let cache = Arc::new(Cache::new(dest, 34, 2048, VIDEO_MAX_AGE, "video")?);
+        let cache = Arc::new(Cache::new(
+            dest,
+            34,
+            2048,
+            VIDEO_MAX_AGE,
+            VIDEO_RESEND_COOLDOWN,
+            "video",
+        )?);
         let tx = spawn_nack_worker(cache.clone());
         Ok(Self { cache, tx })
     }
@@ -327,6 +413,10 @@ impl RtpRetransmit {
 
     pub fn stats(&self) -> (u64, u64, u64) {
         self.cache.stats()
+    }
+
+    pub fn detailed_stats(&self) -> RetransmitStats {
+        self.cache.detailed_stats()
     }
 
     pub fn nack_drops(&self) -> u64 {
@@ -359,7 +449,14 @@ impl AudioRelay {
         recv.set_read_timeout(Some(Duration::from_millis(200)))?;
         let local_port = recv.local_addr()?.port();
         // Audio-class DSCP (EF / voice), matching the direct GStreamer audio udpsink.
-        let cache = Arc::new(Cache::new(dest, 46, 512, AUDIO_MAX_AGE, "audio")?);
+        let cache = Arc::new(Cache::new(
+            dest,
+            46,
+            512,
+            AUDIO_MAX_AGE,
+            AUDIO_RESEND_COOLDOWN,
+            "audio",
+        )?);
         let tx = spawn_nack_worker(cache.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let forward_cache = cache.clone();
@@ -377,7 +474,9 @@ impl AudioRelay {
                         {
                             let seq = u16::from_be_bytes([buf[2], buf[3]]);
                             forward_cache.insert(seq, &buf[..n]);
-                            let _ = forward_cache.socket.send_to(&buf[..n], forward_cache.dest);
+                            if forward_cache.socket.send_to(&buf[..n], forward_cache.dest).is_err() {
+                                forward_cache.send_errors.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                         Ok(_) => {}
                         Err(e)
@@ -496,5 +595,51 @@ mod tests {
         relay.retransmit(42, 1);
         let (n, _) = tablet.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], &pkt[..]);
+    }
+
+    #[test]
+    fn resend_cooldown_dedupes_duplicate_nacks_and_splits_miss_reasons() {
+        let recv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        recv.set_read_timeout(Some(Duration::from_millis(15))).unwrap();
+        let cache = Cache::new(
+            recv.local_addr().unwrap(),
+            34,
+            64,
+            Duration::from_millis(150),
+            Duration::from_millis(50),
+            "test",
+        )
+        .unwrap();
+
+        let mut p10 = vec![0u8; 20];
+        p10[0] = 0x80;
+        p10[2..4].copy_from_slice(&10u16.to_be_bytes());
+        cache.insert(10, &p10);
+
+        // First NACK for 10 (cached) and 11 (untracked) sends 10 once and counts 1 untracked miss.
+        cache.retransmit(10, (1 << 0) | (1 << 1));
+        let mut buf = [0u8; 64];
+        assert_eq!(recv.recv_from(&mut buf).unwrap().0, 20);
+        let st = cache.detailed_stats();
+        assert_eq!((st.sent, st.missed_untracked, st.missed_expired, st.deduped), (1, 1, 0, 0));
+
+        // Immediate duplicate NACK within 50 ms cooldown must be deduped (not resent, not missed).
+        cache.retransmit(10, 1);
+        assert!(recv.recv_from(&mut buf).is_err());
+        let st = cache.detailed_stats();
+        assert_eq!((st.sent, st.missed_untracked, st.missed_expired, st.deduped), (1, 1, 0, 1));
+
+        // After cooldown (~60 ms total < 150 ms max_age), a retry resends 10 cleanly.
+        std::thread::sleep(Duration::from_millis(45));
+        cache.retransmit(10, 1);
+        assert_eq!(recv.recv_from(&mut buf).unwrap().0, 20);
+        let st = cache.detailed_stats();
+        assert_eq!((st.sent, st.missed_untracked, st.missed_expired, st.deduped), (2, 1, 0, 1));
+
+        // Once past max_age (>150 ms total), NACK counts as missed_expired (distinct from untracked).
+        std::thread::sleep(Duration::from_millis(110));
+        cache.retransmit(10, 1);
+        let st = cache.detailed_stats();
+        assert_eq!((st.sent, st.missed_untracked, st.missed_expired, st.deduped), (2, 1, 1, 1));
     }
 }
