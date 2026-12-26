@@ -1259,6 +1259,55 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
     args
 }
 
+// Sample once per second. Back off quickly on persistent loss, then probe capacity
+// slowly. The configured bitrate is always the ceiling, including after a restart.
+struct WifiBudget {
+    ceiling: u32,
+    rate: u32,
+    quiet: u8,
+    previous: crate::retransmit::RetransmitStats,
+}
+
+impl WifiBudget {
+    fn new(rate: u32, previous: crate::retransmit::RetransmitStats) -> Self {
+        Self { ceiling: rate, rate, quiet: 0, previous }
+    }
+
+    fn update(&mut self, stats: crate::retransmit::RetransmitStats) -> Option<u32> {
+        let prev = std::mem::replace(&mut self.previous, stats);
+        let requests = stats.requests.saturating_sub(prev.requests);
+        let old = self.rate;
+        if stats.send_errors > prev.send_errors || requests >= 12
+            || stats.missed_expired.saturating_sub(prev.missed_expired) >= 4 {
+            let floor = (self.ceiling / 4).max(1500).min(self.ceiling);
+            self.rate = (old * 3 / 4).max(floor);
+            self.quiet = 0;
+        } else if requests <= 1 && old < self.ceiling {
+            self.quiet += 1;
+            if self.quiet >= 5 {
+                self.rate = (old + self.ceiling / 10).min(self.ceiling);
+                self.quiet = 0;
+            }
+        } else {
+            self.quiet = 0;
+        }
+        (old != self.rate).then_some(self.rate)
+    }
+}
+
+#[test]
+fn wifi_budget_backs_off_then_restores_user_ceiling() {
+    let mut stats = crate::retransmit::RetransmitStats::default();
+    let mut budget = WifiBudget::new(6000, stats);
+    stats.send_errors = 1;
+    assert_eq!(budget.update(stats), Some(4500));
+    for _ in 0..10 { stats.requests += 20; budget.update(stats); }
+    assert_eq!(budget.rate, 1500);
+    for _ in 0..4 { assert_eq!(budget.update(stats), None); }
+    for _ in 0..50 { budget.update(stats); }
+    assert_eq!(budget.rate, 6000);
+}
+
 pub async fn run_video_pipeline(
     cfg: CaptureConfig,
     shutdown: watch::Receiver<bool>,
@@ -1560,6 +1609,8 @@ pub async fn run_video_pipeline_with_control(
         // without an error (e.g. GNOME reconfigured its monitors under it): restart it.
         let mut stall_check = tokio::time::interval(std::time::Duration::from_secs(1));
         stall_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut wifi = retransmit.as_ref().filter(|_| !cfg.transport_usb)
+            .map(|rt| WifiBudget::new(cfg.bitrate_kbps, rt.detailed_stats()));
         let mut stall_frames = 0u64;
         let mut stall_since = std::time::Instant::now();
         // Dead-screen check: keepalive repeats keep frames flowing even when the compositor has
@@ -1587,10 +1638,7 @@ pub async fn run_video_pipeline_with_control(
                     break Ended::Shutdown;
                 }
                 _ = wait_keyframe(&mut keyframe_rx) => {
-                    // The tablet repeats its request (every 60 ms) until a keyframe arrives, and
-                    // a big IDR takes a moment over Wi-Fi: force at most one per 120 ms, so the
-                    // repeats already in flight don't queue IDRs back to back, while a lost IDR
-                    // is replaced on the next repeat instead of a quarter second later.
+                    // Coalesce repeated requests using the transport-specific cooldown.
                     let now = std::time::Instant::now();
                     if last_forced_idr.is_none_or(|t| now.duration_since(t) >= keyframe_min_gap) {
                         if let ActivePipeline::InProcess { ref pipeline, .. } = active {
@@ -1616,6 +1664,16 @@ pub async fn run_video_pipeline_with_control(
                 } => break Ended::Exited(exit),
                 _ = stall_check.tick() => {
                     if let ActivePipeline::InProcess { ref pipeline, .. } = active {
+                        if let (Some(budget), Some(rt)) = (&mut wifi, &retransmit) {
+                            if let Some(rate) = budget.update(rt.detailed_stats()) {
+                                let limit_fps = rate <= budget.ceiling / 2;
+                                pipeline.limit_frame_rate(limit_fps);
+                                if cfg.encoder == EncoderBackend::Nvenc {
+                                    pipeline.set_bitrate(rate);
+                                }
+                                info!(rate, limit_fps, "Adjusted wireless stream budget");
+                            }
+                        }
                         let n = pipeline.frames_seen();
                         if n != stall_frames {
                             stall_frames = n;

@@ -59,8 +59,10 @@ void main() {
     final connected = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
-      if (call.method == "read")
+      if (call.method == "read") {
+        await Future.delayed(const Duration(milliseconds: 50));
         return {"stream_modes": r'{"[\"123456789\",\"fedora\"]":"standard"}'};
+      }
       return null;
     });
     addTearDown(
@@ -72,8 +74,8 @@ void main() {
       connect: connected.add,
       header: const Text("fedora"),
     ))));
-    await tester.pumpAndSettle();
     await tester.tap(find.text("fedora"));
+    await tester.pump(const Duration(milliseconds: 150));
     await tester.pumpAndSettle();
     expect(connected, ["123456789"]);
     expect(SlateStore.takeAuto("123456789"), isNull);

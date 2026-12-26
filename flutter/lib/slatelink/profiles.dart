@@ -324,7 +324,7 @@ class _StreamActionsState extends State<StreamActions> {
     });
   }
 
-  Future<void> open(String mode) async {
+  Future<void> open(String? requested) async {
     if (opening) return;
     opening = true;
     setState(() => busy = true);
@@ -338,7 +338,13 @@ class _StreamActionsState extends State<StreamActions> {
       SlateStore.nextAuto = null;
       final prefs = await preferences();
       if (!current()) return;
-      final modes = choices(prefs)..[identity] = mode;
+      final modes = choices(prefs);
+      final saved = modes[identity];
+      String mode = requested ??
+          (const ['standard', 'performance', 'auto'].contains(saved)
+              ? saved as String
+              : selected);
+      modes[identity] = mode;
       try {
         await SlateStore.channel
             .invokeMethod<void>('save', {'stream_modes': jsonEncode(modes)});
@@ -454,7 +460,7 @@ class _StreamActionsState extends State<StreamActions> {
     return Column(mainAxisSize: MainAxisSize.min, children: [
       GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: busy ? null : () => open(selected),
+        onTap: busy ? null : () => open(null),
         child: widget.header,
       ),
       const SizedBox(height: 4),

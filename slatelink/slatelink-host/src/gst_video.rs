@@ -89,6 +89,9 @@ struct GstApi {
     util_get_timestamp: GstUtilGetTimestampFn,
     probe_info_get_buffer: GstPadProbeInfoGetBufferFn,
     probe_info_get_buffer_list: GstPadProbeInfoGetBufferFn,
+    util_set_object_arg: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    pad_chain: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+    buffer_ref: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     buffer_list_length: unsafe extern "C" fn(*mut c_void) -> c_uint,
     buffer_list_get: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
     buffer_peek_memory: GstBufferPeekMemoryFn,
@@ -165,6 +168,9 @@ fn load_gst_api() -> Result<&'static GstApi> {
             util_get_timestamp: load!(gst, b"gst_util_get_timestamp\0"),
             probe_info_get_buffer: load!(gst, b"gst_pad_probe_info_get_buffer\0"),
             probe_info_get_buffer_list: load!(gst, b"gst_pad_probe_info_get_buffer_list\0"),
+            util_set_object_arg: load!(gst, b"gst_util_set_object_arg\0"),
+            pad_chain: load!(gst, b"gst_pad_chain\0"),
+            buffer_ref: load!(gst, b"gst_buffer_ref\0"),
             buffer_list_length: load!(gst, b"gst_buffer_list_length\0"),
             buffer_list_get: load!(gst, b"gst_buffer_list_get\0"),
             buffer_peek_memory: load!(gst, b"gst_buffer_peek_memory\0"),
@@ -258,6 +264,7 @@ struct PerfTracker {
     inner: Mutex<PerfWindow>,
     forced_keyframes: Arc<AtomicU32>,
     /// Frames out of the capture source, for the stall watchdog (lock-free).
+    rate_limited: Arc<AtomicBool>,
     frames_seen: Arc<std::sync::atomic::AtomicU64>,
     /// Frames with new content: pipewiresrc's keepalive repeats re-send the previous buffer's
     /// memory, so a frame whose memory differs from the last one is a real compositor frame.
@@ -312,6 +319,11 @@ unsafe extern "C" fn on_pad_buffer(
                 w.last_src_ns = now;
             }
             ProbeStage::QueueOut => {
+                // Drop only raw frames before conversion, never interdependent HEVC frames.
+                if ctx.tracker.rate_limited.load(Ordering::Relaxed)
+                    && now.saturating_sub(w.last_q_out_ns) < 29_000_000 {
+                    return 0; // GST_PAD_PROBE_DROP, approximately 30 fps on a 60 Hz display
+                }
                 w.q_out_frames += 1;
                 w.last_q_out_ns = now;
             }
@@ -391,14 +403,34 @@ unsafe extern "C" fn on_retransmit_buffer(
 
 // rtph265pay sends fragmented NALs as lists. Each member is a separate UDP datagram.
 unsafe extern "C" fn on_retransmit_list(
-    _pad: *mut c_void,
+    pad: *mut c_void,
     info: *mut c_void,
     user_data: *mut c_void,
 ) -> c_int {
     let ctx = unsafe { &*(user_data as *const RetransmitProbeCtx) };
     let list = unsafe { (ctx.api.probe_info_get_buffer_list)(info) };
     if !list.is_null() {
-        for i in 0..unsafe { (ctx.api.buffer_list_length)(list) } {
+        let count = unsafe { (ctx.api.buffer_list_length)(list) };
+        if count > 8 {
+            // Spread large Wi-Fi frames over at most 3 ms. Chain individual buffers
+            // through the existing single-buffer probe (which also caches them).
+            // gst_pad_chain takes ownership of each extra ref; DROP consumes the list.
+            let start = Instant::now();
+            let groups = (count - 1) / 8;
+            let step = Duration::from_micros((3000 / groups).min(600) as u64);
+            for i in 0..count {
+                if i != 0 && i % 8 == 0 {
+                    let delay = (step * (i / 8)).saturating_sub(start.elapsed());
+                    if !delay.is_zero() { std::thread::sleep(delay); }
+                }
+                let buf = unsafe { (ctx.api.buffer_list_get)(list, i) };
+                if unsafe { (ctx.api.pad_chain)(pad, (ctx.api.buffer_ref)(buf)) } < 0 {
+                    break;
+                }
+            }
+            return 0; // GST_PAD_PROBE_DROP
+        }
+        for i in 0..count {
             let buf = unsafe { (ctx.api.buffer_list_get)(list, i) };
             unsafe { cache_packet(ctx, buf) };
         }
@@ -496,6 +528,7 @@ pub struct InProcessPipeline {
     bus: *mut c_void,
     stop_flag: Arc<AtomicBool>,
     forced_keyframes: Arc<AtomicU32>,
+    rate_limited: Arc<AtomicBool>,
     frames_seen: Arc<std::sync::atomic::AtomicU64>,
     real_frames: Arc<std::sync::atomic::AtomicU64>,
     bus_thread: Option<std::thread::JoinHandle<()>>,
@@ -556,7 +589,9 @@ impl InProcessPipeline {
         let forced_keyframes = Arc::new(AtomicU32::new(0));
         let frames_seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let real_frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let rate_limited = Arc::new(AtomicBool::new(false));
         let tracker = Arc::new(PerfTracker {
+            rate_limited: rate_limited.clone(),
             frames_seen: frames_seen.clone(),
             real_frames: real_frames.clone(),
             last_mem: std::sync::atomic::AtomicUsize::new(0),
@@ -648,6 +683,7 @@ impl InProcessPipeline {
             bus,
             stop_flag,
             forced_keyframes,
+            rate_limited,
             frames_seen,
             real_frames,
             bus_thread,
@@ -667,6 +703,18 @@ impl InProcessPipeline {
 
     pub fn take_exit_rx(&mut self) -> Option<tokio::sync::oneshot::Receiver<Result<()>>> {
         self.exit_rx.take()
+    }
+
+    pub fn limit_frame_rate(&self, enabled: bool) {
+        self.rate_limited.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_bitrate(&self, kbps: u32) {
+        if !self.enc_elem.is_null() {
+            if let Ok(value) = CString::new(kbps.to_string()) {
+                unsafe { (self.api.util_set_object_arg)(self.enc_elem, c"bitrate".as_ptr(), value.as_ptr()) };
+            }
+        }
     }
 
     /// Ask the active encoder (`nvh265enc` / `vah265enc` / `x265enc`) for an immediate IDR frame

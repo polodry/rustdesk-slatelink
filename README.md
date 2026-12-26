@@ -12,7 +12,7 @@ The installer preserves the system RustDesk service, configuration and custom bi
 
 ### Linux system service
 
-RustDesk checks that the UI and server use the same executable. If the system service is active and the matching RustDesk version is installed, use a trusted release and run `sudo ./install-system-ui.sh` followed by `./install.sh` as your desktop user. Repeat both steps on updates. The first step restarts the service, disconnecting remote users. It installs a root-owned build under `/usr/local/share/rustlink` and a systemd override. Open **RustLink** to change security settings. The original package stays installed. To revert, remove only `/etc/systemd/system/rustdesk.service.d/50-rustlink.conf`, reload systemd, restart rustdesk and rerun the user installer.
+RustDesk checks that the UI and server use the same executable. If the system service is active and the matching RustDesk version is installed, use a trusted release and run `sudo ./install-system-ui.sh` from your desktop account. On subsequent updates, `./install.sh` requests sudo and updates both components together. If either startup check fails the installer restores the prior release. The upgrade restarts the service, disconnecting remote users. It installs a root-owned build under `/usr/local/share/rustlink` and a systemd override. Open **RustLink** to change security settings. The original package stays installed. To revert, remove only `/etc/systemd/system/rustdesk.service.d/50-rustlink.conf`, reload systemd, restart rustdesk and rerun the user installer.
 
 ### Android
 

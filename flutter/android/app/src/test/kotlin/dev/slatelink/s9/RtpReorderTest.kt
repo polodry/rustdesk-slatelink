@@ -497,6 +497,24 @@ private fun testExcessiveMissingSkipsNackStormAndFlushesEarly() {
 }
 
 fun main() {
+    var now = 0L
+    var requests = 0
+    val burst = RtpReorder(maxNackMissing = 48, nanoTime = { now },
+        deliver = { _, _ -> }, onMissing = { _, _ -> requests++ })
+    for (seq in listOf(100, 102, 151)) burst.push(rtpPacket(seq), 16)
+    for (ms in listOf(6, 7, 52, 97, 142)) { now = ms * 1_000_000L; burst.flushExpired() }
+    check(!burst.hasHeld() && requests == 0) { "replayed abandoned gaps" }
+    now = 0L
+    val adaptive = RtpReorder(adaptiveRetry = true, nanoTime = { now },
+        deliver = { _, _ -> }, onMissing = { _, _ -> requests++ })
+    for (seq in listOf(100, 102)) adaptive.push(rtpPacket(seq), 16)
+    for (ms in listOf(5, 51)) { now = ms * 1_000_000L; adaptive.flushExpired() }
+    check(requests == 1) { "premature adaptive retry" }
+    for (ms in listOf(73, 141)) { now = ms * 1_000_000L; adaptive.flushExpired() }
+    check(requests == 2) { "retry outside recovery budget" }
+    now = 151_000_000L
+    adaptive.flushExpired()
+    check(!adaptive.hasHeld())
     testConsecutiveGapGetsFullRecoveryWindow()
     testExpiredHeadGapPreservesNewerGap()
     testNewGapNackedAfterWaitWithoutWaitingForOlderRetry()
@@ -510,5 +528,5 @@ fun main() {
     testMultiChunkNackOver64Packets()
     testStress10kPacketsAndMalformedLengths()
     testExcessiveMissingSkipsNackStormAndFlushesEarly()
-    println("RtpReorderTest: all 13 tests passed")
+    println("RtpReorderTest: all 15 tests passed")
 }

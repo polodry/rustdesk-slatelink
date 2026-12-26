@@ -3,11 +3,25 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 [[ $(uname -m) == x86_64 && $EUID != 0 ]] || { echo "Run as a desktop user on Linux x86-64." >&2; exit 1; }
+if [[ ${1:-} != --user-stage && -L /usr/local/share/rustlink/current &&
+      -f /etc/systemd/system/rustdesk.service.d/50-rustlink.conf && -x ./install-system-ui.sh ]]; then
+    exec sudo ./install-system-ui.sh
+fi
 prefix="$HOME/.local"
 base="$prefix/opt/rustdesk-slatelink"
 mkdir -p "$base" "$prefix/bin" "$prefix/share/applications" "$HOME/.config/systemd/user"
 stage=$(mktemp -d "$base/release.XXXXXXXX")
+switched=false
 cleanup() {
+    if $switched; then
+        if [[ -n "$old" ]]; then
+            ln -s "$old" "$stage/restore"
+            mv -Tf "$stage/restore" "$base/current"
+        else
+            rm -f "$base/current"
+        fi
+        if (( ${#active[@]} )); then systemctl --user restart "${active[@]}" || true; fi
+    fi
     if [[ $(readlink "$base/current" || true) != "$stage/app" ]]; then
         rm -rf -- "$stage"
     fi
@@ -62,6 +76,7 @@ if [[ -n "$old" ]]; then
 fi
 ln -s "$stage/app" "$stage/current"
 mv -Tf "$stage/current" "$base/current"
+switched=true
 if (( ${#active[@]} )); then
     healthy() {
         systemctl --user restart "${active[@]}" || return 1
@@ -72,9 +87,6 @@ if (( ${#active[@]} )); then
     }
     if ! healthy; then
         echo "New SlateLink processes failed startup checks. Restoring previous release." >&2
-        ln -s "$old" "$stage/restore"
-        mv -Tf "$stage/restore" "$base/current"
-        systemctl --user restart "${active[@]}"
         exit 1
     fi
 fi

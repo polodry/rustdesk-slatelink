@@ -217,10 +217,10 @@ class AudioReceiver(
         val reorder = RtpReorder(
             slots = 128,
             waitNs = 4_000_000L,
-            // Allow one Wi-Fi RTT for recovery (at most one retry at 25 ms) without spamming
-            // AC_VO NACKs every 8 ms; larger bursts (>12 packets = 48 ms) conceal/resync cleanly.
+            // Leave two audio chunks for concealment. Never retry past playout.
             recoverNs = 35_000_000L,
-            retryNs = 25_000_000L,
+            retryNs = 35_000_000L,
+            playoutBudgetNs = { ((target - 2 * CHUNK) * 1_000_000_000L / RATE).coerceAtLeast(1L) },
             maxNackMissing = 12,
             deliver = { data, length -> handlePacket(data, length) },
             onMissing = { base, bits -> onNack?.invoke(base, bits) },

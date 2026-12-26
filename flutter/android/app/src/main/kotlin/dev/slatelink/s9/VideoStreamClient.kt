@@ -374,14 +374,13 @@ private class RtpHevcDepacketizer(
     private var skipUntilAuEnd = false
 
     // Reorder slot in front of the depacketizer (see RtpReorder): swapped or duplicated Wi-Fi
-    // packets no longer count as loss, and short losses are repaired by NACK. retryNs (45 ms)
-    // stays above typical Wi-Fi RTT to avoid duplicate NACK storms; >48 missing packets flushes
-    // directly to a single compact keyframe instead of flooding the channel.
+    // packets no longer count as loss, and short losses are repaired by NACK. Retry timing follows measured recovery delays.
     private val reorder = RtpReorder(
         waitNs = 5_000_000L,
         recoverNs = 150_000_000L,
         retryNs = 45_000_000L,
         maxNackMissing = 48,
+        adaptiveRetry = true,
         deliver = ::processPacket,
         onMissing = { baseSeq, bits ->
             retransmitRequests++

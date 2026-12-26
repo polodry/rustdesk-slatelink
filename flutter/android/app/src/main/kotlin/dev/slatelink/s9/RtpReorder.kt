@@ -17,6 +17,8 @@ class RtpReorder(
     private val recoverNs: Long = 150_000_000L, // how long a gap may wait for retransmitted packets
     private val retryNs: Long = 45_000_000L, // repeat NACK only after a Wi-Fi RTT has elapsed
     private val maxNackMissing: Int = MAX_DISTANCE, // above this, flush instead of NACK-storming
+    private val playoutBudgetNs: (() -> Long)? = null,
+    private val adaptiveRetry: Boolean = false,
     private val nanoTime: () -> Long = System::nanoTime,
     private val deliver: (buf: ByteArray, len: Int) -> Unit,
     private val onMissing: ((baseSeq: Int, bits: Long) -> Unit)? = null,
@@ -36,6 +38,10 @@ class RtpReorder(
     private val freeSlots = IntArray(slots) { it }
     private var freeTop = slots
     private var heldCount = 0
+    private var highest = -1
+    private var oldest = -1
+    private var sampleSeq = -1
+    private var responseNs = retryNs
     private var lastNackNs = 0L
     private var nackedUntilSeq = -1
     private var hasNewGap = false
@@ -76,6 +82,12 @@ class RtpReorder(
             return
         }
         var diff = (seq - lastSeq - 1) and 0xFFFF
+        if (adaptiveRetry && seq == sampleSeq) {
+            // NACK-to-delivery time includes both network directions and host queueing.
+            val elapsed = (nanoTime() - lastNackNs).coerceIn(1L, recoverNs)
+            responseNs = (responseNs * 3 + elapsed) / 4
+            sampleSeq = -1
+        }
         if (diff == 0) {
             forward(buf, len, seq)
             drainHeld()
@@ -144,6 +156,8 @@ class RtpReorder(
             heldSeq[slot] = seq
             heldAtNs[slot] = t
             seqToSlot[seq and SEQ_INDEX_MASK] = slot
+            if (heldCount == 0 || ((seq - lastSeq) and 0xFFFF) > maxHeldDist()) highest = seq
+            if (heldCount == 0) oldest = slot
             heldCount++
             if (nackedUntilSeq >= 0 && !hasNewGap) {
                 val beyond = (seq - nackedUntilSeq) and 0xFFFF
@@ -171,40 +185,25 @@ class RtpReorder(
     }
 
     private fun flushExpiredAt(now: Long) {
-        while (heldCount > 0 && now - headGapSinceNs() >= recoverNs) {
+        val deadline = playoutBudgetNs?.invoke()?.coerceAtMost(recoverNs) ?: recoverNs
+        while (heldCount > 0 && now - headGapSinceNs() >= deadline) {
             flushOneGap()
         }
-        if (heldCount > 0) maybeNack(now)
+        if (heldCount > 0) maybeNack(now, deadline)
     }
 
     private fun headGapSinceNs(): Long {
-        var found = false
-        var earliest = 0L
-        for (i in 0 until slots) {
-            if (heldSeq[i] >= 0 && (!found || heldAtNs[i] - earliest < 0L)) {
-                earliest = heldAtNs[i]
-                found = true
+        if (oldest < 0) {
+            for (i in heldSeq.indices) {
+                if (heldSeq[i] >= 0 && (oldest < 0 || heldAtNs[i] - heldAtNs[oldest] < 0L)) oldest = i
             }
         }
-        return earliest
+        return heldAtNs[oldest]
     }
 
-    private fun maxHeldDist(): Int {
-        var maxDist = 0
-        for (i in 0 until slots) {
-            val s = heldSeq[i]
-            if (s >= 0) {
-                val d = (s - lastSeq) and 0xFFFF
-                if (d > maxDist && d <= MAX_DISTANCE) maxDist = d
-            }
-        }
-        return maxDist
-    }
-
-    private fun maxHeldSeq(): Int {
-        val d = maxHeldDist()
-        return if (d > 0) (lastSeq + d) and 0xFFFF else -1
-    }
+    // Removal is always in sequence order, so highest stays valid until the last release.
+    private fun maxHeldDist() = if (heldCount == 0) 0 else (highest - lastSeq) and 0xFFFF
+    private fun maxHeldSeq() = if (heldCount == 0) -1 else highest
 
     private fun hasMissingIn(startSeq: Int, endSeq: Int): Boolean {
         val count = (endSeq - startSeq) and 0xFFFF
@@ -229,39 +228,26 @@ class RtpReorder(
         }
     }
 
-    private fun missingCount(startSeq: Int, count: Int): Int {
-        var missing = 0
-        for (i in 0 until count) {
-            if (slotOf((startSeq + i) and 0xFFFF) < 0) missing++
-        }
-        return missing
-    }
-
-    private fun maybeNack(now: Long) {
+    private fun maybeNack(now: Long, deadline: Long) {
         val cb = onMissing ?: return
         val maxDist = maxHeldDist()
         if (maxDist <= 1) return
         val base = (lastSeq + 1) and 0xFFFF
         val highSeq = (lastSeq + maxDist) and 0xFFFF
 
-        // Full NACK / retry pass for all missing sequences below the highest held packet.
-        val dueFull = if (nackedUntilSeq < 0) {
-            now - headGapSinceNs() >= waitNs
-        } else {
-            now - lastNackNs >= retryNs
+        val age = now - headGapSinceNs()
+        if (age < waitNs) return
+        // Every held sequence is distinct and inside the window. Abandon the entire
+        // blackout before emitting any retries for fragments the decoder has discarded.
+        if (maxDist - heldCount > maxNackMissing) {
+            flushHeld(all = true)
+            return
         }
-        if (dueFull) {
-            if (missingCount(base, maxDist - 1) > maxNackMissing) {
-                // Catastrophic dropout: retransmitting dozens of packets floods a congested Wi-Fi
-                // link worse than a single fresh keyframe (or audio concealment). Flush the
-                // unrecoverable head gap(s) immediately instead of stalling for recoverNs.
-                while (heldCount > 0) {
-                    val md = maxHeldDist()
-                    if (md <= 1 || missingCount((lastSeq + 1) and 0xFFFF, md - 1) <= maxNackMissing) break
-                    flushOneGap()
-                }
-                return
-            }
+        val first = nackedUntilSeq < 0
+        val interval = if (adaptiveRetry) maxOf(retryNs, responseNs * 3 / 2) else retryNs
+        val canRetry = !adaptiveRetry || deadline - age > responseNs
+        if (first || (canRetry && now - lastNackNs >= interval)) {
+            sampleSeq = if (adaptiveRetry && first) base else -1
             lastNackNs = now
             nackedUntilSeq = highSeq
             hasNewGap = false
@@ -272,18 +258,17 @@ class RtpReorder(
         // Between retries, NACK newly discovered gaps beyond `nackedUntilSeq` once their own
         // reorder grace (`waitNs`) has elapsed, without re-NACKing older gaps early.
         if (nackedUntilSeq >= 0 && hasNewGap && now - newGapSinceNs >= waitNs) {
-            if (missingCount(base, maxDist - 1) <= maxNackMissing) {
-                val extraCount = (highSeq - nackedUntilSeq) and 0xFFFF
-                if (extraCount in 1..MAX_DISTANCE) {
-                    emitNacks(cb, nackedUntilSeq, extraCount)
-                    nackedUntilSeq = highSeq
-                }
+            val extraCount = (highSeq - nackedUntilSeq) and 0xFFFF
+            if (extraCount in 1..MAX_DISTANCE) {
+                emitNacks(cb, nackedUntilSeq, extraCount)
+                nackedUntilSeq = highSeq
             }
             hasNewGap = false
         }
     }
 
     private fun forward(buf: ByteArray, len: Int, seq: Int) {
+        if (sampleSeq == seq) sampleSeq = -1
         lastSeq = seq
         deliver(buf, len)
     }
@@ -338,6 +323,7 @@ class RtpReorder(
     private fun release(slot: Int) {
         val seq = heldSeq[slot]
         val len = heldLen[slot]
+        if (oldest == slot) oldest = -1
         heldSeq[slot] = -1
         seqToSlot[seq and SEQ_INDEX_MASK] = -1
         heldCount--
@@ -350,6 +336,9 @@ class RtpReorder(
     }
 
     private fun clearHeld() {
+        oldest = -1
+        sampleSeq = -1
+        responseNs = retryNs
         if (heldCount > 0) {
             heldSeq.fill(-1)
             seqToSlot.fill(-1)

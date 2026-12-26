@@ -36,3 +36,26 @@ STUB
 if bash "$tmp/install.sh"; then exit 1; fi
 [[ $(readlink "$base/current") == "$base/good" ]]
 [[ -f "$HOME/recovered" ]]
+
+# Simulate a successful server restart followed by a failed desktop update.
+# Keep every privileged operation inside the fixture.
+mkdir -p "$tmp"/{system/good,drop,app/data,app/lib,app/files}
+ln -s "$tmp/system/good" "$tmp/system/current"
+echo old > "$tmp/drop/50-rustlink.conf"
+sed -e '/^\[\[ \$EUID == 0/d' \
+    -e "s|^base=.*|base=$tmp/system|" -e "s|^drop=.*|drop=$tmp/drop|" \
+    -e '/^server_ready() {/,/^}/c server_ready() { return 0; }' \
+    install-system-ui.sh > "$tmp/system-test.sh"
+for tool in systemctl chown restorecon; do
+    cp "$tmp/app/rustdesk" "$tmp/bin/$tool"
+done
+cat > "$tmp/bin/runuser" <<'STUB'
+#!/bin/sh
+touch "$HOME/user-stage"
+exit 1
+STUB
+chmod +x "$tmp/bin/runuser"
+if SUDO_USER=desktop SUDO_UID=1000 bash "$tmp/system-test.sh"; then exit 1; fi
+[[ -f "$HOME/user-stage" ]]
+[[ $(readlink "$tmp/system/current") == "$tmp/system/good" ]]
+[[ $(cat "$tmp/drop/50-rustlink.conf") == old ]]
