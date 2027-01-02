@@ -361,8 +361,18 @@ pub struct HyprlandOutputGuard {
     applied_rule: Option<Vec<String>>,
 }
 
+/// Run hyprctl with a time limit: a frozen compositor never answers, and waiting for it would
+/// also hold up the stream's shutdown and its watchdogs.
+pub(crate) async fn hyprctl<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> std::io::Result<std::process::Output> {
+    let run = Command::new("hyprctl").args(args).kill_on_drop(true).output();
+    match tokio::time::timeout(std::time::Duration::from_secs(3), run).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "hyprctl did not answer within 3 s")),
+    }
+}
+
 async fn hyprctl_ok(args: &[String]) -> bool {
-    match Command::new("hyprctl").args(args).output().await {
+    match hyprctl(args).await {
         Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
         Err(_) => false,
     }
@@ -444,7 +454,7 @@ fn parse_primary_monitor_geometry(plain_monitors: &str) -> Option<MonitorGeometr
 
 /// First active physical Hyprland monitor (focused preferred, excluding `SLATELINK-1`).
 pub async fn primary_hyprland_monitor() -> Option<String> {
-    if let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output().await {
+    if let Ok(out) = hyprctl(&["monitors", "-j"]).await {
         if out.status.success() {
             if let Ok(items) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 if let Some(arr) = items.as_array() {
@@ -462,7 +472,7 @@ pub async fn primary_hyprland_monitor() -> Option<String> {
             }
         }
     }
-    let out = Command::new("hyprctl").arg("monitors").output().await.ok()?;
+    let out = hyprctl(&["monitors"]).await.ok()?;
     out.status
         .success()
         .then(|| parse_primary_monitor_geometry(&String::from_utf8_lossy(&out.stdout)).map(|m| m.name))
@@ -473,7 +483,7 @@ async fn resolve_position_str(cfg: &CaptureConfig) -> String {
     if cfg.monitor_position == MonitorPosition::Auto {
         return "auto".to_string();
     }
-    let out = match Command::new("hyprctl").arg("monitors").output().await {
+    let out = match hyprctl(&["monitors"]).await {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => return "auto".to_string(),
     };
@@ -509,17 +519,14 @@ pub async fn apply_tablet_output_mapping(target_output: &str) {
     };
     for device in MAPPED_DEVICES {
         let expr = format!("hl.device({{ name = \"{}\", output = \"{}\" }})", device, mapped);
-        match Command::new("hyprctl").args(["eval", &expr]).output().await {
+        match hyprctl(&["eval", &expr]).await {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 if out.status.success() && stdout.trim() == "ok" {
                     info!(device, output = %mapped, "Bound device to Hyprland output");
                 } else {
                     // Fallback for non-Lua Hyprland setups
-                    let _ = Command::new("hyprctl")
-                        .args(["keyword", &format!("device[{}]:output", device), mapped])
-                        .status()
-                        .await;
+                    let _ = hyprctl(&["keyword", &format!("device[{}]:output", device), mapped]).await;
                 }
             }
             Err(err) => warn!(?err, "Failed to invoke hyprctl for device output binding"),
@@ -620,7 +627,7 @@ pub fn parse_output_mode(monitors_json: &str, output: &str) -> Option<(u32, u32,
 }
 
 async fn query_output_mode(output: &str) -> Option<(u32, u32, f64)> {
-    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().await.ok()?;
+    let out = hyprctl(&["monitors", "-j"]).await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -646,15 +653,12 @@ impl HyprlandOutputGuard {
             // Mirror / pen-only: make sure no virtual monitor is left over from an earlier
             // extend session (crash, force-kill, SUPER+ALT+T), otherwise the desktop silently
             // keeps extending onto it.
-            if let Ok(out) = Command::new("hyprctl").args(["monitors", "all"]).output().await {
+            if let Ok(out) = hyprctl(&["monitors", "all"]).await {
                 let listing = String::from_utf8_lossy(&out.stdout);
                 let needle = format!("Monitor {} ", cfg.hyprland_output);
                 if listing.lines().any(|l| l.starts_with(&needle)) {
                     info!(output = %cfg.hyprland_output, "Removing leftover virtual monitor (mirror/pen-only mode)");
-                    let _ = Command::new("hyprctl")
-                        .args(["output", "remove", &cfg.hyprland_output])
-                        .status()
-                        .await;
+                    let _ = hyprctl(&["output", "remove", &cfg.hyprland_output]).await;
                 }
             }
             return Ok(Self {
@@ -664,11 +668,10 @@ impl HyprlandOutputGuard {
             });
         }
         info!(output = %cfg.hyprland_output, "Creating headless Hyprland output for Galaxy Tab S9");
-        let status = Command::new("hyprctl")
-            .args(["output", "create", "headless", &cfg.hyprland_output])
-            .status()
+        let status = hyprctl(&["output", "create", "headless", &cfg.hyprland_output])
             .await
-            .context("Failed to invoke hyprctl to create headless output")?;
+            .context("Failed to invoke hyprctl to create headless output")?
+            .status;
         if !status.success() {
             warn!(output = %cfg.hyprland_output, %status, "hyprctl output create returned non-zero (output may already exist)");
         }
@@ -758,12 +761,9 @@ impl HyprlandOutputGuard {
                     "hl.monitor({{ output = \"{}\", mirror = \"none\" }})",
                     name
                 );
-                let _ = Command::new("hyprctl").args(["eval", &expr]).status().await;
+                let _ = hyprctl(&["eval", &expr]).await;
             }
-            let _ = Command::new("hyprctl")
-                .args(["output", "remove", &name])
-                .status()
-                .await;
+            let _ = hyprctl(&["output", "remove", &name]).await;
         }
     }
 }
@@ -776,12 +776,12 @@ impl Drop for HyprlandOutputGuard {
                     "hl.monitor({{ output = \"{}\", mirror = \"none\" }})",
                     name
                 );
-                let _ = std::process::Command::new("hyprctl")
-                    .args(["eval", &expr])
+                let _ = std::process::Command::new("timeout")
+                    .args(["2", "hyprctl", "eval", &expr])
                     .status();
             }
-            let _ = std::process::Command::new("hyprctl")
-                .args(["output", "remove", &name])
+            let _ = std::process::Command::new("timeout")
+                .args(["2", "hyprctl", "output", "remove", &name])
                 .status();
         }
     }
@@ -912,13 +912,32 @@ async fn acquire_portal_lease(
     })
 }
 
+/// [`acquire_portal_lease`], but a portal that never answers can't hold up the host: shutdown ends
+/// the wait (`None`), and so does a time limit when permission was already given (no picker to
+/// wait for; if the portal asks again anyway, there is a minute to answer it).
+async fn acquire_portal_lease_or_stop(
+    profile_key: &str,
+    reset_token: bool,
+    source: SourceType,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<Option<PortalLease>> {
+    let permitted = !reset_token && load_restore_token(profile_key).is_some();
+    tokio::select! {
+        lease = acquire_portal_lease(profile_key, reset_token, source) => lease.map(Some),
+        _ = shutdown.changed() => Ok(None),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(60)), if permitted => {
+            anyhow::bail!("The desktop's screen-sharing service (xdg-desktop-portal) did not answer within 60 s")
+        }
+    }
+}
+
 /// Re-create the virtual display so screen capture sees its new shape. Hyprland's capture service
 /// (xdph) only reads a display's size/rotation when the display appears, so after a resolution or
 /// rotation change it keeps capturing the old shape (portrait squeezed into landscape). The
 /// workspaces that were on the display are moved back afterwards, and focus is restored.
 async fn recreate_virtual_output(name: &str, want: (u32, u32)) {
     let query = |args: &'static [&'static str]| async move {
-        let out = Command::new("hyprctl").args(args).output().await.ok()?;
+        let out = hyprctl(args).await.ok()?;
         serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
     };
     let workspaces: Vec<String> = query(&["workspaces", "-j"]).await
@@ -937,9 +956,9 @@ async fn recreate_virtual_output(name: &str, want: (u32, u32)) {
     let focused = query(&["activeworkspace", "-j"]).await.and_then(|v| v["id"].as_i64());
     info!(output = %name, ?workspaces, "Re-creating the virtual display for its new shape");
 
-    let _ = Command::new("hyprctl").args(["output", "remove", name]).status().await;
+    let _ = hyprctl(&["output", "remove", name]).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let _ = Command::new("hyprctl").args(["output", "create", "headless", name]).status().await;
+    let _ = hyprctl(&["output", "create", "headless", name]).await;
     // Hyprland applies the monitor rule (the user's, or SlateLink's) as the display appears.
     for _ in 0..20 {
         if let Some(m) = query_output_mode(name).await {
@@ -950,7 +969,7 @@ async fn recreate_virtual_output(name: &str, want: (u32, u32)) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let dispatch = |expr: String| async move {
-        let _ = Command::new("hyprctl").args(["dispatch", &expr]).output().await;
+        let _ = hyprctl(&["dispatch", &expr]).await;
     };
     for ws in &workspaces {
         dispatch(format!("hl.dsp.workspace.move({{ workspace = \"{ws}\", monitor = \"{name}\" }})")).await;
@@ -1048,16 +1067,11 @@ pub fn build_gst_args_for(cfg: &CaptureConfig, target: &PipeWireTarget, keyframe
     // GstForceKeyUnit, so periodic IDR bursts only need to be a 2 s safety net. The child
     // process can't take requests, so it keeps one keyframe per second.
     let gop = if keyframe_on_request { fps * 2 } else { fps };
-    // Rate-control buffer = the most bits one frame (a keyframe) may take. Game mode: 2 frames'
-    // worth (keyframes arrive in one quick burst). Wi-Fi normal: 3 frames (keeps keyframes sharp
-    // while avoiding 100+ packet unpaced bursts that saturate 2.4 GHz Wi-Fi). USB normal: 8 frames.
-    let vbv_frames = if cfg.game_mode {
-        2
-    } else if cfg.transport_usb {
-        8
-    } else {
-        3
-    };
+    // Rate-control buffer = the most bits one frame (a keyframe) may take. Game mode and Wi-Fi:
+    // 3 frames' worth. With 2, every keyframe came out visibly blocky (35.5 dB against 40.9 dB in
+    // the same 6 Mbit/s NVENC p1 stream) to save 3 packets; more makes bursts that saturate
+    // 2.4 GHz Wi-Fi. USB normal: 8 frames.
+    let vbv_frames = if cfg.transport_usb && !cfg.game_mode { 8 } else { 3 };
     let vbv_kbits = (cfg.bitrate_kbps * vbv_frames / fps).max(1);
     let game = cfg.game_mode;
     // Intel iHD: measured on this Raptor Lake iGPU, only TU 7 (fastest) sustains 2560x1600 at
@@ -1462,7 +1476,12 @@ pub async fn run_video_pipeline_with_control(
         )
     } else {
         let source = if cfg.portal_virtual_monitor() { SourceType::VIRTUAL } else { SourceType::MONITOR };
-        let lease = acquire_portal_lease(&token_profile, cfg.reset_portal_token, source).await?;
+        let Some(lease) =
+            acquire_portal_lease_or_stop(&token_profile, cfg.reset_portal_token, source, &mut shutdown).await?
+        else {
+            output_guard.cleanup().await;
+            return Ok(());
+        };
         if cfg.desktop != Desktop::Hyprland && !cfg.portal_virtual_monitor() {
             // Mirror: stream the monitor at its own size when it fits the tablet (no scaling at
             // all; the tablet scales on its GPU for free). Larger screens are scaled down.
@@ -1758,8 +1777,9 @@ pub async fn run_video_pipeline_with_control(
                 if lease.is_some() && shape_changed {
                     drop(lease.take());
                     recreate_virtual_output(&cfg.hyprland_output, (cfg.width, cfg.height)).await;
-                    match acquire_portal_lease(&token_profile, false, SourceType::MONITOR).await {
-                        Ok(new_lease) => {
+                    match acquire_portal_lease_or_stop(&token_profile, false, SourceType::MONITOR, &mut shutdown).await {
+                        Ok(None) => break Ok(()),
+                        Ok(Some(new_lease)) => {
                             if let Some((w, h)) = new_lease.size {
                                 if (w as u32, h as u32) != (cfg.width, cfg.height) {
                                     warn!(want = ?(cfg.width, cfg.height), got = ?(w, h), "Screen capture size differs from the virtual display");

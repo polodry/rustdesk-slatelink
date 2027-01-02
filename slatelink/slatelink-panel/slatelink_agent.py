@@ -892,19 +892,21 @@ def _display_guard_step(last_key):
     if key == last_key:
         return last_key
     time.sleep(1.5)  # let GNOME finish adding/removing a monitor first
-    if AGENT.running():
-        return last_key
-    try:
-        r = subprocess.run([AGENT.host_bin, "--display-policy", "idle"], capture_output=True, text=True,
-                           timeout=20, env=dict(os.environ, NO_COLOR="1"))
-        for ln in (r.stdout + r.stderr).splitlines():
-            if " INFO " in ln or " WARN " in ln or ln.startswith("Error"):
-                log("Displays: " + ln.split(": ", 1)[-1][:200])
-        if r.returncode != 0:
-            return last_key  # e.g. GNOME not fully up yet at login: try again in 3 s
-    except (OSError, subprocess.SubprocessError) as exc:
-        log(f"Display policy failed: {exc}")
-        return last_key
+    # Hold the lock so a session can't start while this rearranges the displays under it.
+    with AGENT.lock:
+        if AGENT.running():
+            return last_key
+        try:
+            r = subprocess.run([AGENT.host_bin, "--display-policy", "idle"], capture_output=True, text=True,
+                               timeout=10, env=dict(os.environ, NO_COLOR="1"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            log(f"Display policy failed: {exc}")
+            return last_key
+    for ln in (r.stdout + r.stderr).splitlines():
+        if " INFO " in ln or " WARN " in ln or ln.startswith("Error"):
+            log("Displays: " + ln.split(": ", 1)[-1][:200])
+    if r.returncode != 0:
+        return last_key  # e.g. GNOME not fully up yet at login: try again in 3 s
     return _connector_set()
 
 

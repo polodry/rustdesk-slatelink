@@ -120,6 +120,14 @@ pub struct Layout {
     pub anchors: BTreeMap<String, Anchor>,
 }
 
+impl Layout {
+    /// Version for a change made here: always newer than the layout it replaces, even when that
+    /// one came from a device whose clock runs ahead (its edits would otherwise win forever).
+    pub fn next_version(&self, now_ms: u64) -> u64 {
+        now_ms.max(self.version.saturating_add(1))
+    }
+}
+
 /// One device's monitors (its own logical coordinates).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceMonitors {
@@ -601,6 +609,15 @@ mod tests {
         assert_eq!(clamp_inset(&p[0], -5.0, 300.0, 1.0), (1.0, 300.0));
         assert_eq!(clamp_inset(&p[0], 1000.0, 900.0, 1.0), (999.0, 799.0));
         assert_eq!(clamp_inset(&p[0], 500.0, 400.0, 1.0), (500.0, 400.0));
+    }
+
+    #[test]
+    fn a_local_edit_beats_a_layout_from_a_fast_clock() {
+        let mut l = Layout { version: 5_000, ..Default::default() };
+        assert_eq!(l.next_version(4_000), 5_001);
+        assert_eq!(l.next_version(6_000), 6_000);
+        l.version = u64::MAX;
+        assert_eq!(l.next_version(1), u64::MAX);
     }
 
     #[test]

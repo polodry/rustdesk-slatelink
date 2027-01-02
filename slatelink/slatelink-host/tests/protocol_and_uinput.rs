@@ -576,7 +576,7 @@ fn quality_tradeoffs_only_in_game_mode() {
     cfg.game_mode = true;
     let game = build_gst_args(&cfg, &target).join(" ");
     assert!(game.contains("preset=p1 tune=ultra-low-latency") && !game.contains("spatial-aq"), "{game}");
-    assert!(game.contains("vbv-buffer-size=533"), "{game}");
+    assert!(game.contains("vbv-buffer-size=800"), "{game}"); // 3 frames
     assert!(game.contains("units-soft-max=40000000 units-max=100000000"), "{game}");
 
     cfg.encoder = EncoderBackend::Software;

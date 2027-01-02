@@ -282,14 +282,14 @@ async fn gnome_video_loop(
                 waiting_logged = false;
                 let mut cfg = base.clone();
                 apply_mutter_stream(&mut cfg, &m);
-                if own_monitor {
+                let game_display = own_monitor.then(|| {
                     let m2 = m.clone();
                     tokio::spawn(async move {
                         if let Err(err) = m2.become_only_monitor().await {
                             tracing::warn!("Game display: {err:#}");
                         }
-                    });
-                }
+                    })
+                });
                 let plugged = connected_monitors();
                 let began = std::time::Instant::now();
                 state::set("streaming", "");
@@ -307,6 +307,9 @@ async fn gnome_video_loop(
                         Err(anyhow::anyhow!("A monitor was plugged in or out; following it"))
                     }
                 };
+                if let Some(task) = game_display {
+                    task.abort(); // must not change the displays of the next session
+                }
                 m.stop().await;
                 match res {
                     Ok(()) => return Ok(()), // shutdown

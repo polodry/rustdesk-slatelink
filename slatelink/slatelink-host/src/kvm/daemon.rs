@@ -44,6 +44,8 @@ const PAIR_CODE_LIFETIME: Duration = Duration::from_secs(120);
 const PAIR_ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
 const DISCOVERED_FOR: Duration = Duration::from_secs(8);
 const PAIR_TRIES: u32 = 3;
+/// How far inside the screen the pointer lands when it is taken back (not led back) from a device.
+const HOME_INSET: f64 = 48.0;
 /// Receiving: how often we tell the controlling device we're still here.
 const ALIVE_EVERY: Duration = Duration::from_millis(500);
 const KEY_ESC: u16 = 1;
@@ -143,6 +145,7 @@ type Reply = oneshot::Sender<Value>;
 
 struct Daemon {
     cfg: KvmConfig,
+    save_tx: std::sync::mpsc::Sender<KvmConfig>,
     sock: Arc<UdpSocket>,
     disc: Arc<UdpSocket>,
     boot: u64,
@@ -191,6 +194,19 @@ struct Daemon {
     cfg_dirty: bool,
 }
 
+/// Writes each config it is sent, skipping ones already superseded. Ends, with everything
+/// written, when the sender is dropped.
+fn config_saver(rx: std::sync::mpsc::Receiver<KvmConfig>) {
+    while let Ok(mut cfg) = rx.recv() {
+        while let Ok(newer) = rx.try_recv() {
+            cfg = newer;
+        }
+        if let Err(e) = cfg.save() {
+            warn!("Can't save the device-sharing settings (changes are lost on restart): {e:#}");
+        }
+    }
+}
+
 pub async fn run() -> Result<()> {
     let cfg = KvmConfig::load_or_create()?;
     info!(id = %cfg.id, name = %cfg.name, peers = cfg.peers.len(), "SlateLink device sharing starting");
@@ -212,7 +228,10 @@ pub async fn run() -> Result<()> {
 
     let mut capture_rx: Option<mpsc::Receiver<CaptureEvent>> = None;
     let (tp_tx, mut tp_rx) = mpsc::channel::<Frame>(512);
+    let (save_tx, save_rx) = std::sync::mpsc::channel();
+    let saver = std::thread::spawn(move || config_saver(save_rx));
     let mut d = Daemon {
+        save_tx,
         rt: cfg
             .peers
             .iter()
@@ -335,6 +354,8 @@ pub async fn run() -> Result<()> {
         let _ = inj.release_all();
     }
     let _ = std::fs::remove_file(socket_path());
+    drop(d); // ends the saver once the last change is on disk
+    let _ = tokio::task::spawn_blocking(move || saver.join()).await;
     info!("SlateLink device sharing stopped");
     Ok(())
 }
@@ -432,11 +453,11 @@ impl Daemon {
     }
 
     /// A local position safely inside one of this PC's screens (for releasing the capture).
-    fn inside_local(&self, local: (f64, f64)) -> (f64, f64) {
+    fn inside_local(&self, local: (f64, f64), inset: f64) -> (f64, f64) {
         match self.me() {
             Some(me) => {
                 let w = me.to_world(local.0, local.1);
-                let c = layout::clamp_inset(me, w.0, w.1, 1.0);
+                let c = layout::clamp_inset(me, w.0, w.1, inset);
                 me.to_local(c.0, c.1)
             }
             None => local,
@@ -536,7 +557,7 @@ impl Daemon {
         let me_y = self.me().map(|d| d.bbox.y).unwrap_or(0.0);
         let size = self.cfg.peer(id).and_then(|p| layout::bbox(&p.monitors)).unwrap_or(Rect::new(0.0, 0.0, 1920.0, 1080.0));
         boxes.insert(id.to_owned(), Rect::new(right, me_y, size.w, size.h));
-        self.cfg.layout = Layout { version: now_ms(), anchors: anchors_from_positions(&boxes) };
+        self.cfg.layout = Layout { version: self.cfg.layout.next_version(now_ms()), anchors: anchors_from_positions(&boxes) };
     }
 
     // ------------------------------------------------------------------ sending
@@ -893,11 +914,10 @@ impl Daemon {
         }
     }
 
-    /// Persist the config; a failure is logged (pairings/arrangement would not survive a restart).
+    /// Persist the config on the saver thread: the write waits for the disk, which on this task
+    /// would hold up forwarded input (long enough for the peer to let go of held keys).
     fn save_cfg(&self) {
-        if let Err(e) = self.cfg.save() {
-            warn!("Can't save the device-sharing settings (changes are lost on restart): {e:#}");
-        }
+        let _ = self.save_tx.send(self.cfg.clone());
     }
 
     fn name_of(&self, id: &str) -> String {
@@ -919,7 +939,7 @@ impl Daemon {
         }
         self.cfg.peers.retain(|p| p.id != id);
         self.cfg.layout.anchors.remove(id);
-        self.cfg.layout.version = now_ms();
+        self.cfg.layout.version = self.cfg.layout.next_version(now_ms());
         self.rt.remove(id);
         self.save_cfg();
         self.relayout().await;
@@ -1283,7 +1303,7 @@ impl Daemon {
             self.release_capture(None, activation).await;
             return;
         };
-        let home = self.inside_local(pos);
+        let home = self.inside_local(pos, 1.0);
         if tablet_pointer_active() {
             self.release_capture(Some(home), activation).await;
             return;
@@ -1415,11 +1435,15 @@ impl Daemon {
     }
 
     /// Stop driving the other device; this machine gets its input back (cursor at `local`, or
-    /// where it left), always at least a pixel inside one of its screens.
+    /// where it left, moved well inside the screen: the user may still be pushing outwards, and a
+    /// pixel from the edge that would hand the pointer straight out again).
     async fn take_back(&mut self, local: Option<(f64, f64)>) {
         if let Mode::Controlling { peer, entry_local, activation, .. } = std::mem::replace(&mut self.mode, Mode::Idle) {
             self.send(&peer, Msg::Leave).await;
-            let at = self.inside_local(local.unwrap_or(entry_local));
+            let at = match local {
+                Some(p) => self.inside_local(p, 1.0),
+                None => self.inside_local(entry_local, HOME_INSET),
+            };
             self.release_capture(Some(at), activation).await;
         }
         self.held_keys.clear();
@@ -1664,7 +1688,7 @@ impl Daemon {
                         }
                     }
                 }
-                self.cfg.layout = Layout { version: now_ms(), anchors: anchors_from_positions(&boxes) };
+                self.cfg.layout = Layout { version: self.cfg.layout.next_version(now_ms()), anchors: anchors_from_positions(&boxes) };
                 self.save_cfg();
                 self.relayout().await;
                 let ids: Vec<String> = self.cfg.peers.iter().map(|p| p.id.clone()).collect();
