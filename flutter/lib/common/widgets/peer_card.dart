@@ -1,4 +1,4 @@
-import '../../slatelink/profiles.dart';
+import '../../sba3/profiles.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';

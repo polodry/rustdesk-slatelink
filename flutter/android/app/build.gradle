@@ -60,7 +60,7 @@ String findRustlsPlatformVerifierMavenDir() {
 
 repositories {
     maven {
-        url = System.getenv("SLATELINK_VERIFIER_MAVEN") ?: findRustlsPlatformVerifierMavenDir()
+        url = System.getenv("SBA3_VERIFIER_MAVEN") ?: findRustlsPlatformVerifierMavenDir()
         metadataSources.artifact()
     }
 }
@@ -99,10 +99,12 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // The ID from before the rename to Sba3. Android treats another ID as another app, which
+        // would start empty: no pairings, saved devices or granted permissions.
         applicationId "dev.slatelink.rustdesk"
         minSdkVersion 33
         targetSdkVersion 36
-        versionCode = (System.getenv("SLATELINK_VERSION_CODE") ?: flutterVersionCode).toInteger()
+        versionCode = (System.getenv("SBA3_VERSION_CODE") ?: flutterVersionCode).toInteger()
         versionName flutterVersionName
     }
 

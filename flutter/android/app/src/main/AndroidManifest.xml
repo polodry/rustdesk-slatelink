@@ -37,11 +37,11 @@
         android:name=".MainApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="RustDesk SlateLink"
+        android:label="Sba3"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true">
 
-        <activity android:name="dev.slatelink.s9.MainActivity"
+        <activity android:name="dev.sba3.s9.MainActivity"
             android:exported="false" android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.AppCompat.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />

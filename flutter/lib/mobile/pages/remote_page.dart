@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/handoff.dart';
-import 'package:flutter_hbb/slatelink/enrollment.dart';
+import 'package:flutter_hbb/sba3/handoff.dart';
+import 'package:flutter_hbb/sba3/enrollment.dart';
 import '../rustdesk_pairing.dart';
-import 'package:flutter_hbb/slatelink/store.dart';
+import 'package:flutter_hbb/sba3/store.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -97,7 +97,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showGestureHelp = false;
   String _value = '';
   Orientation? _currentOrientation;
-  SlateHandoff? _handoff;
+  Sba3Handoff? _handoff;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
 
@@ -150,7 +150,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.chatModel
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
-    final requested = SlateStore.takeAuto(widget.id);
+    final requested = Sba3Store.takeAuto(widget.id);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       if (requested != null && mounted && !isWeb && isAndroid && !bind.isDisableSettings() &&
           peerId == widget.id && widget.forceRelay != true) {
@@ -159,18 +159,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         bool authorized() => mounted && identical(peer, model.pi) &&
             peer.isSet.value && peer.platform == kPeerPlatformLinux &&
             model.secure == true && model.keyboard &&
-            model.slateAllowed && inputModel.keyboardInputAllowed;
+            model.sba3Allowed && inputModel.keyboardInputAllowed;
         _handoff?.stop();
-        _handoff = SlateHandoff(context, peerId, peer.hostname, authorized,
+        _handoff = Sba3Handoff(context, peerId, peer.hostname, authorized,
             enrollment: RustDeskEnrollment(PairingTransfer(gFFI.sessionId), peer.username),
             read: () async => requested)..start();
-        model.stopSlateLink = _handoff!.stop;
+        model.stopSba3 = _handoff!.stop;
         // A Wayland peer may require consent before any keyboard-assisted
         // handoff. Surface the existing prompt even if the user never taps IME.
         final handoff = _handoff;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || _handoff != handoff || !identical(peer, model.pi) ||
-              model.secure != true || !model.slateAllowed ||
+              model.secure != true || !model.sba3Allowed ||
               !_shouldGateKeyboardForWayland() || inputModel.keyboardInputAllowed) return;
           showWaylandKeyboardInputWarningDialog(
             id: widget.id,
@@ -221,7 +221,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     _handoff?.stop();
-    gFFI.ffiModel.stopSlateLink = null;
+    gFFI.ffiModel.stopSba3 = null;
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`

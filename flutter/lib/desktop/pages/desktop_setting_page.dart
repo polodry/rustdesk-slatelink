@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/settings.dart';
+import 'package:flutter_hbb/sba3/settings.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,7 +58,7 @@ enum SettingsTabKey {
   safety,
   network,
   display,
-  slateLink,
+  sba3,
   account,
   printer,
   about,
@@ -78,7 +78,7 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
-    if (!isWeb && isLinux && !bind.isDisableSettings()) SettingsTabKey.slateLink,
+    if (!isWeb && isLinux && !bind.isDisableSettings()) SettingsTabKey.sba3,
     if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
@@ -207,8 +207,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs.add(_TabInfo(tab, 'Display',
               Icons.desktop_windows_outlined, Icons.desktop_windows));
           break;
-        case SettingsTabKey.slateLink:
-          settingTabs.add(_TabInfo(tab, 'SlateLink', Icons.tablet_outlined, Icons.tablet));
+        case SettingsTabKey.sba3:
+          settingTabs.add(_TabInfo(tab, 'Sba3', Icons.tablet_outlined, Icons.tablet));
           break;
         case SettingsTabKey.account:
           settingTabs.add(
@@ -243,8 +243,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         case SettingsTabKey.display:
           children.add(const _Display());
           break;
-        case SettingsTabKey.slateLink:
-          children.add(const SlateSettings());
+        case SettingsTabKey.sba3:
+          children.add(const Sba3Settings());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());

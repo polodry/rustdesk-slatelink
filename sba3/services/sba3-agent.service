@@ -1,0 +1,21 @@
+[Unit]
+Description=Sba3 tablet agent (start/stop Sba3 from the Galaxy Tab app)
+PartOf=graphical-session.target
+# Never give up restarting (default: dead for good after 5 quick failures).
+StartLimitIntervalSec=0
+After=graphical-session.target pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/sba3-agent
+Environment=PYTHONUNBUFFERED=1
+# On stop the agent ends the Sba3 session it started (so the virtual monitor is removed).
+KillMode=mixed
+# Stopping may also restore normal Wi-Fi after the tablet's direct link (nmcli down <= 10 s,
+# reconnect <= 25 s) after stopping the session (<= 8 s).
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

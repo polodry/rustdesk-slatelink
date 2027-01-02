@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/store.dart';
+import 'package:flutter_hbb/sba3/store.dart';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
@@ -100,7 +100,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
-    SlateStore.nextAuto = null;
+    Sba3Store.nextAuto = null;
     connect(context, _idController.id);
   }
 

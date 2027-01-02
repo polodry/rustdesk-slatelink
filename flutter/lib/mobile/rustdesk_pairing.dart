@@ -1,7 +1,7 @@
 import 'package:uuid/uuid.dart';
 import '../generated_bridge.dart' if (dart.library.html) '../web/bridge.dart';
 import '../models/platform_model.dart';
-import '../slatelink/enrollment.dart';
+import '../sba3/enrollment.dart';
 
 /// Keep the opaque RustDesk token within the native-session adapter.
 class PairingTransfer implements InvitationTransfer {

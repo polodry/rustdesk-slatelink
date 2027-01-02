@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_hbb/slatelink/handoff.dart';
-import 'package:flutter_hbb/slatelink/store.dart';
+import 'package:flutter_hbb/sba3/handoff.dart';
+import 'package:flutter_hbb/sba3/store.dart';
 
 void main() {
   testWidgets(
@@ -11,7 +11,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final messenger = tester.binding.defaultBinaryMessenger;
     var started = false;
-    messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
+    messenger.setMockMethodCallHandler(Sba3Store.channel, (call) async {
       if (call.method == 'start') {
         started = true;
         return false;
@@ -19,9 +19,9 @@ void main() {
       return 'ready';
     });
     addTearDown(
-        () => messenger.setMockMethodCallHandler(SlateStore.channel, null));
+        () => messenger.setMockMethodCallHandler(Sba3Store.channel, null));
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
-    final session = SlateHandoff(
+    final session = Sba3Handoff(
         tester.element(find.byType(Scaffold)), '123456789', 'pc', () => true,
         read: () async =>
             {'engine': 'auto', 'rustdesk_id': '123456789', 'pc_name': 'pc'})
@@ -40,7 +40,7 @@ void main() {
     var allowed = true;
     var probes = 0;
     var started = false;
-    messenger.setMockMethodCallHandler(SlateStore.channel, (call) async {
+    messenger.setMockMethodCallHandler(Sba3Store.channel, (call) async {
       if (call.method == 'start') {
         started = true;
         return false;
@@ -49,9 +49,9 @@ void main() {
       return pending.future;
     });
     addTearDown(
-        () => messenger.setMockMethodCallHandler(SlateStore.channel, null));
+        () => messenger.setMockMethodCallHandler(Sba3Store.channel, null));
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
-    final session = SlateHandoff(
+    final session = Sba3Handoff(
         tester.element(find.byType(Scaffold)), '123456789', 'pc', () => allowed,
         read: () async =>
             {'engine': 'auto', 'rustdesk_id': '123456789', 'pc_name': 'pc'})

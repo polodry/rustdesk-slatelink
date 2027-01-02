@@ -1,0 +1,49 @@
+name: Sba3 checks
+on:
+  push:
+    branches: [sba3]
+  workflow_dispatch:
+  schedule:
+    - cron: '37 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rehearse the upstream merge without changing the release branch
+        run: |
+          git fetch --no-tags https://github.com/rustdesk/rustdesk.git master
+          echo "Upstream $(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          git merge-tree --write-tree HEAD FETCH_HEAD
+          git log --oneline HEAD..FETCH_HEAD | head -40 >> "$GITHUB_STEP_SUMMARY"
+  engines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s sba3/sba3-panel
+      - run: cargo test --locked --manifest-path sba3/sba3-host/Cargo.toml
+      - run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-{base,good,bad} gstreamer1.0-tools
+      - run: cargo test --locked --manifest-path sba3/sba3-host/Cargo.toml --lib fragmented_hevc -- --ignored
+      - run: bash sba3/test_android.sh
+      - run: bash sba3/test_install.sh
+  settings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.24.5'
+      - working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          dart analyze lib/sba3 test/sba3_test.dart test/sba3_enrollment_test.dart test/stream_actions_test.dart test/trust_test.dart test/handoff_latency_test.dart
+          flutter test --no-pub test/sba3_test.dart test/sba3_enrollment_test.dart test/stream_actions_test.dart test/trust_test.dart test/handoff_latency_test.dart

@@ -113,11 +113,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       ),
     ];
     if (!isWeb && isLinux && !isOutgoingOnly &&
-        DesktopSettingPage.tabKeys.contains(SettingsTabKey.slateLink)) {
+        DesktopSettingPage.tabKeys.contains(SettingsTabKey.sba3)) {
       children.add(TextButton.icon(
-        onPressed: () => DesktopSettingPage.switch2page(SettingsTabKey.slateLink),
+        onPressed: () => DesktopSettingPage.switch2page(SettingsTabKey.sba3),
         icon: const Icon(Icons.devices, size: 18),
-        label: const Text('SlateLink settings'),
+        label: const Text('Sba3 settings'),
       ));
     }
     if (isIncomingOnly) {

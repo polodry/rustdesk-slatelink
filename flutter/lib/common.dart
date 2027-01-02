@@ -1608,7 +1608,11 @@ String translate(String name) {
   if (name.startsWith('Failed to') && name.contains(': ')) {
     return name.split(': ').map((x) => translate(x)).join(': ');
   }
-  return platformFFI.translate(name, localeName);
+  final text = platformFFI.translate(name, localeName);
+  // Same exceptions as translate_locale() in src/lang.rs for a renamed client.
+  return name == 'powered_by_me' || name.startsWith('upgrade_rustdesk_server_pro')
+      ? text
+      : text.replaceAll('RustDesk', appName);
 }
 
 // This function must be kept the same as the one in rust and sciter code.
@@ -3095,7 +3099,7 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final name = bind.mainGetAppNameSync();
+  final name = appName;
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;
@@ -4268,13 +4272,9 @@ List<String> getPrinterNames() {
   }
 }
 
-String _appName = '';
-String get appName {
-  if (_appName.isEmpty) {
-    _appName = bind.mainGetAppNameSync();
-  }
-  return _appName;
-}
+/// The name people see. The native library keeps "RustDesk": its settings folder, system service
+/// and, on Windows, its window lookups depend on it.
+String get appName => isWindows ? bind.mainGetAppNameSync() : 'Sba3';
 
 String getConnectionText(bool secure, bool direct, String streamType) {
   String connectionText;

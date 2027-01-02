@@ -63,5 +63,5 @@ flutter/web/
 flutter/*.sh
 
 /flutter/android/build/
-/slatelink/slatelink-host/target/
+/sba3/sba3-host/target/
 /flutter/android/.kotlin/

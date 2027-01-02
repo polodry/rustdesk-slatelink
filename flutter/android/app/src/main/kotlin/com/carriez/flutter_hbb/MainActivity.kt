@@ -79,11 +79,11 @@ class MainActivity : FlutterActivity() {
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
-    private val slateLink = dev.slatelink.s9.SlateBridge(this)
+    private val sba3 = dev.sba3.s9.Sba3Bridge(this)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        slateLink.register(flutterEngine.dartExecutor.binaryMessenger)
+        sba3.register(flutterEngine.dartExecutor.binaryMessenger)
         if (MainService.isReady) {
             Intent(activity, MainService::class.java).also {
                 bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -132,7 +132,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (slateLink.onResult(requestCode, resultCode)) return
+        if (sba3.onResult(requestCode, resultCode)) return
         if (documentPicker.onResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_IMPORT_FILES) {
             val pending = pendingPicker as? PendingPicker.ImportFiles ?: return

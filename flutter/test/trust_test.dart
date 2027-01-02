@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_hbb/slatelink/settings.dart';
+import 'package:flutter_hbb/sba3/settings.dart';
 
 void main() {
   testWidgets('host sees a saved grant and explicitly revokes it',
@@ -17,7 +17,7 @@ void main() {
         'devices': [...devices]
       };
     }))));
-    await tester.tap(find.text('Manage SlateLink access'));
+    await tester.tap(find.text('Manage local access'));
     await tester.pumpAndSettle();
     expect(find.textContaining('abcd1234'), findsOneWidget);
     await tester.tap(find.text('Revoke'));
@@ -25,6 +25,6 @@ void main() {
     expect(devices, isNotEmpty);
     await tester.tap(find.text('Revoke access'));
     await tester.pumpAndSettle();
-    expect(find.text('No saved SlateLink grants'), findsOneWidget);
+    expect(find.text('No saved local grants'), findsOneWidget);
   });
 }

@@ -238,7 +238,7 @@ class FfiModel with ChangeNotifier {
 
     // If keyboard permission was revoked while relative mouse mode is active,
     // forcefully disable relative mouse mode to prevent the user from being trapped.
-    if (!slateAllowed) stopSlateLink?.call();
+    if (!sba3Allowed) stopSba3?.call();
     final hasKeyboardPerm = _permissions['keyboard'] != false;
     if (hadKeyboardPerm && !hasKeyboardPerm) {
       final inputModel = parent.target?.inputModel;
@@ -252,13 +252,13 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
   }
 
-  VoidCallback? stopSlateLink;
-  bool get slateAllowed => const ['keyboard', 'audio', 'clipboard', 'file']
+  VoidCallback? stopSba3;
+  bool get sba3Allowed => const ['keyboard', 'audio', 'clipboard', 'file']
       .every((key) => _permissions[key] != false);
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
-    stopSlateLink?.call();
+    stopSba3?.call();
     _pi = PeerInfo();
     mcpPendingStatus = null;
     lastUserDisplay = null;
@@ -929,7 +929,7 @@ class FfiModel with ChangeNotifier {
         type == 'error' ||
         type == 'restarting' ||
         (type is String && type.contains('error'))) {
-      stopSlateLink?.call();
+      stopSba3?.call();
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'package:flutter_hbb/slatelink/settings.dart';
-import 'package:flutter_hbb/slatelink/profiles.dart';
+import 'package:flutter_hbb/sba3/settings.dart';
+import 'package:flutter_hbb/sba3/profiles.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -770,12 +770,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (isAndroid && !isWeb && !disabledSettings)
             SettingsTile(
-              title: const Text('SlateLink'),
+              title: const Text('Sba3'),
               leading: const Icon(Icons.tablet),
               onPressed: (context) => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => Scaffold(
-                  appBar: AppBar(title: const Text('SlateLink')),
-                  body: SlateSettings(onDevices: () {
+                  appBar: AppBar(title: const Text('Sba3')),
+                  body: Sba3Settings(onDevices: () {
                     Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => StreamDevices(connect: (id) {
                         if (context.mounted) connect(context, id);

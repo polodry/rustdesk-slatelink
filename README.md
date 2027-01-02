@@ -1,46 +1,45 @@
-# RustDesk SlateLink
+# Sba3
 
-[Install from GitHub Releases](https://github.com/polodry/rustdesk-slatelink/releases/latest) · [Checks](https://github.com/polodry/rustdesk-slatelink/actions/workflows/slatelink.yml)
+[Install from GitHub Releases](https://github.com/polodry/sba3/releases/latest) · [Checks](https://github.com/polodry/sba3/actions/workflows/sba3.yml)
 
-Independent fork of RustDesk. The first release targets Linux x86-64 hosts and Android 13+ ARM64 tablets. RustDesk handles ordinary remote sessions. SlateLink adds a native Android session for local HEVC streaming, pen, touch, keyboard, mouse, gamepad and audio.
+Sba3 is an independent fork of RustDesk, for Linux x86-64 PCs and Android 13+ ARM64 phones and tablets. It is not affiliated with or endorsed by RustDesk. It connects to a PC in two ways:
+
+* **Remote** is a normal RustDesk session. It works over the internet and with unmodified RustDesk installations.
+* **Local** is a direct HEVC stream on your own network or USB cable, with pen, touch, keyboard, mouse, gamepad and audio. The PC must be paired and unlocked.
+
+**Auto** signs in with Remote and switches to Local after two readiness checks. The Remote session stays open as a fallback, which may use extra bandwidth.
 
 ### Linux
 
-Download `rustdesk-slatelink-linux-x86_64.tar.gz`, extract it, and run `./install.sh` as your desktop user. Launch **RustDesk SlateLink**. Open **Settings → SlateLink** for display placement, refresh rate, encoder, pen mapping and input forwarding. Click **Save** before the next session. KVM controls apply immediately. Use Computer layout & KVM to pair a nearby PC or enter its address and confirm the code. The advanced panel supports drag layout. The devices must run the SlateLink user services.
+Download `sba3-linux-x86_64.tar.gz`, extract it and run `./install.sh` as your desktop user. Launch **Sba3**. Open **Settings → Sba3** for display placement, refresh rate, encoder, pen mapping and input forwarding, and click **Save** before the next session. Computer layout & KVM pairs PCs that share a mouse, keyboard and clipboard.
 
-The installer preserves the system RustDesk service, configuration and custom binaries. It updates known SlateLink host and agent symlinks. It includes user services and fallback binaries for a prepared Linux desktop. On a new host you still need PipeWire, a screen capture portal, GStreamer with HEVC plugins, uinput access, Python 3, PySide6 for the advanced panel and ADB for USB. Review the bundled services and enable them with `systemctl --user enable --now slatelink-agent slatelink-kvm` when ready. Login-screen availability depends on your system RustDesk service and compositor. This installer does not enable unattended access.
+A new PC also needs PipeWire, a screen capture portal, GStreamer with HEVC plugins, uinput access, Python 3, PySide6 for the advanced panel and ADB for USB. Review the bundled services and enable them with `systemctl --user enable --now sba3-agent sba3-kvm`.
+
+**Upgrading from RustLink or SlateLink.** The installer copies `~/.config/slatelink` and `~/.cache/slatelink` to `sba3`, replaces the old services, links and menu entries, and restores them if the new services do not start. Upgrade all PCs and tablets together: older versions cannot talk to this one. The old folders are left in place.
 
 ### Linux system service
 
-RustDesk checks that the UI and server use the same executable. If the system service is active and the matching RustDesk version is installed, use a trusted release and run `sudo ./install-system-ui.sh` from your desktop account. On subsequent updates, `./install.sh` requests sudo and updates both components together. If either startup check fails the installer restores the prior release. The upgrade restarts the service, disconnecting remote users. It installs a root-owned build under `/usr/local/share/rustlink` and a systemd override. Open **RustLink** to change security settings. The original package stays installed. To revert, remove only `/etc/systemd/system/rustdesk.service.d/50-rustlink.conf`, reload systemd, restart rustdesk and rerun the user installer.
+The UI and the RustDesk system service must run the same executable. If the service is active and the matching RustDesk version is installed, run `sudo ./install-system-ui.sh` from your desktop account. Later, `./install.sh` asks for sudo and updates both. A failed startup check restores the previous release. The upgrade disconnects remote users. It installs a root-owned build under `/usr/local/share/sba3` and a systemd override. To revert, remove `/etc/systemd/system/rustdesk.service.d/50-sba3.conf`, reload systemd, restart rustdesk and rerun the user installer.
 
 ### Android
 
-Install `rustdesk-slatelink-android-arm64.apk`. Connect to a new PC by entering its RustDesk ID on the home screen. On a saved Linux device card in grid or portrait view, tap **RustDesk** for compatibility or **SlateLink** for performance. The first SlateLink connection can ask for RustDesk sign-in and Wayland input consent. To set addresses manually or pair via USB, open **Settings → SlateLink → USB pairing & saved addresses**.
+Install `sba3-android-arm64.apk`. Enter the ID of a PC on the home screen to connect. A saved Linux PC shows **Auto**, **Remote** and **Local** on its card. To set addresses manually or pair by USB, open **Settings → Sba3 → USB pairing & saved addresses**.
 
-The first encrypted Linux desktop connection opens a second, short RustDesk file-transfer session using the same in-memory login. It downloads a private five-minute invitation from the active user's SlateLink agent. This requires a regular Linux home at `/home/<username>`, an updated agent, a reachable local Wi-Fi address and permission for file transfer, keyboard, audio and clipboard. Allow local discovery or specify the PC's Wi-Fi address. RustDesk stays connected if enrollment fails. A stock RustDesk PC without the agent continues to work in compatibility mode.
+The first encrypted connection to a PC with the agent pairs Local through a short file-transfer session that uses the same login. It needs a home folder at `/home/<username>`, a reachable local address, and permission for file transfer, keyboard, audio and clipboard. If pairing fails, Remote stays connected.
 
-After enrollment, **SlateLink • Performance** can reconnect directly to an unlocked desktop without another RustDesk login. **Pair via USB** remains available for ADB-authorized tablets. Select USB or Wi-Fi separately for the stream. RustDesk can automatically select a relay for sign-in and file transfer. SlateLink still verifies the local PC separately. Use trusted networks and keep agent ports off the internet.
+**Removing access.** Forget on the tablet deletes its own key. Changing the RustDesk password does not revoke paired devices. To revoke them all on a PC, stop its agent, delete `~/.config/sba3/sba3-devices.json` and start the agent again. The USB key is separate.
 
-* **RustDesk • Compatibility** uses normal RustDesk authentication, including with unmodified RustDesk installations. The regular ID entry and peer list also use this mode.
-* **SlateLink • Performance** connects directly to a previously paired, unlocked PC. It checks the agent signature and uses the native tablet stream and input. If verification fails or the PC is locked, a saved RustDesk ID opens the normal login flow. Without an ID, the device card shows the connection error.
-* **Auto** signs in to RustDesk first. After the first image, an encrypted Linux connection with matching ID, hostname and permissions can switch to SlateLink after two readiness checks. The RustDesk session stays open for fallback on lock or video loss, which may use extra bandwidth. Back returns to RustDesk. With only a RustDesk ID saved, Auto uses the hostname learned from the authenticated peer.
-
-Change PCs from the home screen after leaving the stream. Each RustDesk enrollment creates a separate credential. The tablet stores it under the PC's ID and hostname and proves possession for control and clipboard connections. RustDesk protects the enrollment transfer. SlateLink media and input still use their own local transport.
-
-**Removing access.** Forget on the tablet deletes the local association. RustDesk password changes do not invalidate previously enrolled SlateLink devices. To revoke all RustDesk-issued SlateLink credentials on a PC, stop its user agent, delete `~/.config/slatelink/rustlink-devices.json` and restart the agent. The preexisting USB key is independent. Older PCs sharing one USB key belong to one trust group. That legacy mechanism is still available for direct connections.
-
-The performance client is currently Android ARM64 and the performance host is Linux x86-64. Computer-to-computer screen sessions use RustDesk. When the host receives tablet pointer input, KVM holds the pointer on that PC until about half a second after the gesture. Pause before crossing a shared edge with a physical mouse. KVM pairing is separate from tablet pairing. Close the standalone stream before using the fork to avoid competing for the same ports.
+Local video, audio and input use their own local transport, not the encryption of the Remote session. Use trusted networks and keep the agent ports off the internet.
 
 ### Checking frame rate
 
-On GNOME the physical display sets the capture cadence. Use sustained motion on the captured display and compare `fps`, `changed_buffer_fps` and `drops` in `~/.cache/slatelink/host.log`. Changed buffers approximate new compositor frames. Idle repeats around 40 fps at 60 Hz are expected. These counters do not measure Android presentation.
+Compare `fps`, `changed_buffer_fps` and `drops` in `~/.cache/sba3/host.log` during sustained motion. Idle repeats around 40 fps at 60 Hz are expected. These counters do not measure what Android presents.
 
-### Updates and source
+### Source and releases
 
-Install later releases from the same GitHub page. On Android keep the fork installed to retain its settings. On Linux close the fork, run the new installer, restart the active agent with `systemctl --user try-restart slatelink-agent slatelink-kvm` after closing any stream and reopen the fork. The previous installed application is retained under `~/.local/opt/rustdesk-slatelink/previous`. The fork suppresses stock update prompts on the target platforms. A weekly workflow rehearses merging upstream and runs tests. Publishing reviewed builds remains manual.
+The fork's own code is in `sba3/` (host, agent, panel), `flutter/lib/sba3` and `flutter/android/app/src/main/kotlin/dev/sba3`. Files that belong to RustDesk keep their names, so that upstream merges stay clean. A weekly workflow rehearses that merge and runs the tests.
 
-The first build is based on RustDesk 7e4f03952b6a94a96690de212b2e7c5411bd232f. The native RustDesk libraries and generated bridge come from that commit's upstream CI. For rebuilding, follow the upstream Flutter build workflow with the matching toolchain and Flutter patch. Build the SlateLink host separately with `cargo build --release --locked --manifest-path slatelink/slatelink-host/Cargo.toml`. The Linux packager takes an extracted matching deb root, a Flutter Linux release assembly directory, a host release directory and an output directory. Android uses the fork application ID, local release signing properties and an increasing SLATELINK_VERSION_CODE. Keep the release signing key private and backed up. After verifying both targets use `slatelink/release.sh slatelink-VERSION ASSET_DIRECTORY` on the published slatelink branch. Keep this fork's workflow and release path separate from the upstream nightly jobs.
+The native RustDesk library and the generated bridge come from the upstream CI build of the merged commit. Build the host with `cargo build --release --locked --manifest-path sba3/sba3-host/Cargo.toml`. `sba3/package-linux.sh` takes an extracted upstream deb, a Flutter Linux release assembly, the host release directory and an output directory. The Android build uses local signing properties and an increasing `SBA3_VERSION_CODE`. Keep the signing key private and backed up. Publish with `sba3/release.sh sba3-VERSION ASSET_DIRECTORY` from the published `sba3` branch.
 
 Upstream documentation follows. The original project's license and notices are retained.
 
