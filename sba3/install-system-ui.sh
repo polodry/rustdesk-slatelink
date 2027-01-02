@@ -8,7 +8,9 @@ cd -- "$(dirname -- "$0")"
     echo "Run sudo ./install-system-ui.sh from the desktop account." >&2
     exit 1
 }
-systemctl is-active --quiet rustdesk
+# A service its owner stopped is updated but stays stopped.
+running=false
+if systemctl is-active --quiet rustdesk; then running=true; fi
 base=/usr/local/share/sba3
 drop=/etc/systemd/system/rustdesk.service.d
 install -d -m755 "$base" "$drop"
@@ -37,7 +39,7 @@ rollback() {
         rm -f "$override"
     fi
     systemctl daemon-reload
-    systemctl restart rustdesk
+    if $running; then systemctl restart rustdesk; fi
 }
 trap rollback EXIT
 ln -s "$stage" "$stage.link"
@@ -62,8 +64,10 @@ server_ready() {
     done
     return 1
 }
-systemctl restart rustdesk
-server_ready
+if $running; then
+    systemctl restart rustdesk
+    server_ready
+fi
 runtime="/run/user/$SUDO_UID"
 runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="$runtime" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" ./install.sh --user-stage
